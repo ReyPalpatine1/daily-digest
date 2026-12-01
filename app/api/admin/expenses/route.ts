@@ -37,6 +37,12 @@ async function requireAdmin(): Promise<NextResponse | null> {
   return null
 }
 
+// RFC 5987 filename* 값 — encodeURIComponent가 남기는 ( ) ' * ! 도 퍼센트 인코딩한다
+// (attr-char에 포함되지 않는 문자라 일부 브라우저가 이름을 버리고 폴백을 쓰지 않게).
+function encodeRfc5987(s: string): string {
+  return encodeURIComponent(s).replace(/['()*!]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
 function bad(code: string) {
   return NextResponse.json({ ok: false, error: code }, { status: 400 })
 }
@@ -117,11 +123,15 @@ export async function GET(request: Request) {
   const rows = year === 'all' ? all : all.filter(r => r.spent_on.startsWith(`${year}-`))
 
   if (params.get('format') === 'csv') {
-    const filename = `expenses-${year}.csv`
+    // 파일 이름은 연도 선택과 무관하게 '내려받는 날(KST)' 기준. filename=은 ASCII 폴백,
+    // filename*(RFC 5987)가 실제 한글 이름 — 브라우저는 filename*를 우선한다.
+    const today = kstToday(now)
+    const asciiName = `Daily Video Digest expenses (${today}).csv`
+    const utf8Name = `Daily Video Digest 사업지출 장부 (${today}).csv`
     return new NextResponse(toExpenseCsv(rows), {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeRfc5987(utf8Name)}`,
         'Cache-Control': 'no-store',
       },
     })
