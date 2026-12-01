@@ -5,6 +5,7 @@ import {
   EXPENSE_CYCLES,
   computeExpenseSummary,
   computeMonthlyRecurring,
+  computeVendorAverages,
   kstToday,
   toExpenseCsv,
   type ExpenseCycle,
@@ -136,6 +137,7 @@ export async function GET(request: Request) {
     rows,
     summary: computeExpenseSummary(all, now),
     monthlyRecurring: computeMonthlyRecurring(all, year, now),
+    vendorAverages: computeVendorAverages(all, year),
   })
 }
 

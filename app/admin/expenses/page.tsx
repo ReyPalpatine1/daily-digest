@@ -14,6 +14,7 @@ import {
   type ExpenseRow,
   type ExpenseSummary,
   type MonthlyRecurring,
+  type VendorAverage,
 } from '@/lib/expenses'
 
 // 관리자 지출 장부 — 엑셀 장부를 그대로 옮긴 표 + 정기 지출 그래프.
@@ -27,10 +28,33 @@ type ApiData = {
   rows: ExpenseRow[]
   summary: ExpenseSummary
   monthlyRecurring: MonthlyRecurring[]
+  vendorAverages: VendorAverage[]
 }
 
 type View = 'table' | 'chart'
 const VIEW_KEY = 'ddv_admin_expense_view'
+
+// 표 정렬(화면에서만 — API 순서는 그대로). 기본 = 날짜 오름차순.
+type SortKey = 'date' | 'krw'
+type SortDir = 'asc' | 'desc'
+type SortState = { key: SortKey; dir: SortDir }
+const SORT_KEY = 'ddv_admin_expense_sort'
+const DEFAULT_SORT: SortState = { key: 'date', dir: 'asc' }
+
+// 동점은 날짜 → created_at 오름차순으로 고정(같은 날 여러 건이 흔들리지 않게).
+function sortRows(rows: ExpenseRow[], sort: SortState): ExpenseRow[] {
+  const sign = sort.dir === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    if (sort.key === 'krw') {
+      const d = (Number(a.krw_amount) || 0) - (Number(b.krw_amount) || 0)
+      if (d !== 0) return d * sign
+    } else if (a.spent_on !== b.spent_on) {
+      return (a.spent_on < b.spent_on ? -1 : 1) * sign
+    }
+    if (a.spent_on !== b.spent_on) return a.spent_on < b.spent_on ? -1 : 1
+    return a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0
+  })
+}
 
 const METHOD_OPTIONS = ['사업자카드', '개인 신용카드']
 const EVIDENCE_OPTIONS = ['영수증', '세금계산서', '없음']
@@ -112,6 +136,7 @@ export default function AdminExpensesPage() {
   const [data, setData] = useState<ApiData | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [view, setView] = useState<View>('table')
+  const [sort, setSort] = useState<SortState>(DEFAULT_SORT)
   // 편집 중인 행: 'new' = 추가 줄, 그 외 = 수정 중인 행 id
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<Form>(emptyForm)
@@ -128,6 +153,25 @@ export default function AdminExpensesPage() {
       if (v === 'chart' || v === 'table') setView(v)
     } catch { /* 무시 */ }
   }, [])
+  // 마지막 정렬 기억 — 저장소 접근 실패·값 이상 시 기본.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(SORT_KEY)
+      if (!raw) return
+      const v = JSON.parse(raw)
+      if ((v?.key === 'date' || v?.key === 'krw') && (v?.dir === 'asc' || v?.dir === 'desc')) setSort({ key: v.key, dir: v.dir })
+    } catch { /* 무시 */ }
+  }, [])
+  // 날짜: 오름↔내림 토글(처음 누르면 오름차순). 원화: 큰 순↔작은 순 토글(처음 누르면 큰 순).
+  function toggleSort(key: SortKey) {
+    setSort(prev => {
+      const next: SortState = prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: key === 'krw' ? 'desc' : 'asc' }
+      try { localStorage.setItem(SORT_KEY, JSON.stringify(next)) } catch { /* 무시 */ }
+      return next
+    })
+  }
   function changeView(v: View) {
     setView(v)
     try { localStorage.setItem(VIEW_KEY, v) } catch { /* 무시 */ }
@@ -294,6 +338,9 @@ export default function AdminExpensesPage() {
     return [...[...ys].sort((a, b) => b - a), 'all']
   })()
   const rows = data?.rows ?? []
+  const sortedRows = sortRows(rows, sort)
+  // 추가 줄: 날짜 내림차순이면 맨 위, 그 외엔 맨 아래(합계 위).
+  const newRowOnTop = sort.key === 'date' && sort.dir === 'desc'
   const total = rows.reduce((s, r) => s + (Number(r.krw_amount) || 0), 0)
   const csvHref = `/api/admin/expenses?year=${selectedYear}&format=csv`
 
@@ -358,9 +405,9 @@ export default function AdminExpensesPage() {
     )
   }
 
-  const COLS: { label: string; align?: 'right' }[] = [
-    { label: '날짜' }, { label: '항목' }, { label: '거래처' }, { label: '용도' },
-    { label: '외화' }, { label: '원화', align: 'right' }, { label: '결제수단' },
+  const COLS: { label: string; align?: 'right'; sortKey?: SortKey }[] = [
+    { label: '날짜', sortKey: 'date' }, { label: '항목' }, { label: '거래처' }, { label: '용도' },
+    { label: '외화' }, { label: '원화(원)', align: 'right', sortKey: 'krw' }, { label: '결제수단' },
     { label: '주기' }, { label: '증빙' }, { label: '비고' }, { label: '' },
   ]
 
@@ -369,13 +416,32 @@ export default function AdminExpensesPage() {
       <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 960 }}>
         <thead>
           <tr>
-            {COLS.map((c, i) => (
-              <th key={i} style={{ ...thStyle, textAlign: c.align ?? 'left' }}>{c.label}</th>
-            ))}
+            {COLS.map((c, i) => {
+              if (!c.sortKey) return <th key={i} style={{ ...thStyle, textAlign: c.align ?? 'left' }}>{c.label}</th>
+              const active = sort.key === c.sortKey
+              const sk = c.sortKey
+              return (
+                <th key={i} style={{ ...thStyle, textAlign: c.align ?? 'left', padding: 0 }}>
+                  <button onClick={() => toggleSort(sk)}
+                    style={{
+                      background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'inherit',
+                      width: '100%', padding: '8px 10px', textAlign: c.align ?? 'left',
+                      fontSize: 11, fontWeight: active ? 600 : 500,
+                      color: active ? 'var(--text-primary)' : 'var(--text-tertiary)', whiteSpace: 'nowrap',
+                    }}>
+                    {c.label}{' '}
+                    <span style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                      {active ? (sort.dir === 'asc' ? '▲' : '▼') : '⇅'}
+                    </span>
+                  </button>
+                </th>
+              )
+            })}
           </tr>
         </thead>
         <tbody>
-          {rows.map(r =>
+          {editingId === 'new' && newRowOnTop && renderEditRow('new')}
+          {sortedRows.map(r =>
             editingId === r.id ? renderEditRow(r.id) : (
               <tr key={r.id}>
                 <td style={{ ...tdStyle, fontVariantNumeric: 'tabular-nums' }}>{fmtDate(r.spent_on)}</td>
@@ -398,7 +464,7 @@ export default function AdminExpensesPage() {
               </tr>
             )
           )}
-          {editingId === 'new' && renderEditRow('new')}
+          {editingId === 'new' && !newRowOnTop && renderEditRow('new')}
           {rows.length === 0 && editingId !== 'new' && (
             <tr>
               <td colSpan={11} style={{ ...tdStyle, textAlign: 'center', color: 'var(--text-tertiary)', padding: '24px 10px' }}>
@@ -420,23 +486,22 @@ export default function AdminExpensesPage() {
     </div>
   )
 
-  const summary = data?.summary
   const monthly = data?.monthlyRecurring ?? []
-  const fixed = summary?.fixedByVendor ?? []
+  const vendorAvgs = data?.vendorAverages ?? []
 
   const chartView = (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: 12 }}>
       <div style={cardStyle}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>월별 정기 지출</div>
-        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>매월 항목만 · 막대에 마우스를 올리면 거래처별 내역</div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>월별 지출</div>
+        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>매월 항목 합계 · 막대에 마우스를 올리면 거래처별 내역</div>
         <MonthlyBars data={monthly} />
       </div>
       <div style={cardStyle}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>월 고정비 구성</div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>거래처별 월평균</div>
         <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2 }}>
-          거래처별 · 매년 항목은 ÷12 · 합계 약 {nf.format(summary?.monthlyFixed ?? 0)}원
+          {selectedYear === 'all' ? '전체 기간' : `${selectedYear}년`} · 1회 지출 제외 · 매년 항목은 ÷12
         </div>
-        <VendorBars data={fixed} />
+        <VendorAverageTable data={vendorAvgs} />
       </div>
     </div>
   )
@@ -517,7 +582,7 @@ export default function AdminExpensesPage() {
   )
 }
 
-// 월별 정기 지출 — 세로 막대. 마우스(또는 탭)로 거래처별 내역 툴팁.
+// 월별 지출(매월 항목 합계) — 세로 막대. 마우스(또는 탭)로 거래처별 내역 툴팁.
 function MonthlyBars({ data }: { data: MonthlyRecurring[] }) {
   const [hover, setHover] = useState<number | null>(null)
   const max = Math.max(0, ...data.map(d => d.total))
@@ -571,27 +636,61 @@ function MonthlyBars({ data }: { data: MonthlyRecurring[] }) {
   )
 }
 
-// 월 고정비 구성 — 거래처별 가로 막대(큰 순).
-function VendorBars({ data }: { data: { vendor: string; amount: number }[] }) {
-  const max = Math.max(0, ...data.map(d => d.amount))
-  if (data.length === 0 || max === 0) {
-    return <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '40px 0', textAlign: 'center' }}>현재 잡히는 고정비가 없습니다.</div>
+// 거래처별 월평균 — 작은 표(월평균 큰 순, 값은 서버 computeVendorAverages 그대로).
+function VendorAverageTable({ data }: { data: VendorAverage[] }) {
+  if (data.length === 0) {
+    return <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '40px 0', textAlign: 'center' }}>정기 지출이 없습니다.</div>
   }
+  const max = Math.max(0, ...data.map(d => d.monthlyAvg))
+  const total = data.reduce((sum, d) => sum + d.monthlyAvg, 0)
+  const th: React.CSSProperties = {
+    fontSize: 11.5, fontWeight: 500, color: 'var(--text-tertiary)', textAlign: 'left',
+    padding: '6px 8px', borderBottom: '0.5px solid var(--border-light)', whiteSpace: 'nowrap',
+  }
+  const td: React.CSSProperties = {
+    fontSize: 12, color: 'var(--text-primary)', padding: '7px 8px',
+    borderBottom: '0.5px solid var(--border-light)', whiteSpace: 'nowrap', verticalAlign: 'middle',
+  }
+  const grey: React.CSSProperties = { ...td, color: 'var(--text-tertiary)' }
+  const totalTd: React.CSSProperties = { ...td, borderTop: '1px solid var(--text-primary)', borderBottom: 'none', fontWeight: 700 }
+  const countText = (d: VendorAverage) =>
+    [d.monthlyCount > 0 ? `매월 ${d.monthlyCount}회` : '', d.yearlyCount > 0 ? `매년 ${d.yearlyCount}회` : '']
+      .filter(Boolean).join(' + ')
   return (
-    <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {data.map(d => (
-        <div key={d.vendor} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 96, flexShrink: 0, fontSize: 12, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {d.vendor}
-          </div>
-          <div style={{ flex: 1, minWidth: 0, height: 8, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
-            <div style={{ width: `${Math.max(1, (d.amount / max) * 100)}%`, height: '100%', background: 'var(--text-primary)', borderRadius: 999 }} />
-          </div>
-          <div style={{ width: 72, flexShrink: 0, textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-            {nf.format(d.amount)}원
-          </div>
-        </div>
-      ))}
+    <div style={{ marginTop: 12, overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={th}>거래처</th>
+            <th style={{ ...th, textAlign: 'right' }}>월평균(원)</th>
+            <th style={{ ...th, textAlign: 'right' }}>최근 결제</th>
+            <th style={th}>결제</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map(d => (
+            <tr key={d.vendor}>
+              <td style={{ ...td, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.vendor}</td>
+              <td style={{ ...td, textAlign: 'right' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+                  <div style={{ width: 70, height: 6, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden', flexShrink: 0 }}>
+                    <div style={{ width: `${max > 0 ? (d.monthlyAvg / max) * 100 : 0}%`, height: '100%', background: 'var(--text-primary)', borderRadius: 999 }} />
+                  </div>
+                  <span style={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{nf.format(d.monthlyAvg)}</span>
+                </div>
+              </td>
+              <td style={{ ...grey, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{nf.format(d.latest)}</td>
+              <td style={grey}>{countText(d)}</td>
+            </tr>
+          ))}
+          <tr>
+            <td style={totalTd}>합계</td>
+            <td style={{ ...totalTd, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{nf.format(total)}</td>
+            <td style={totalTd} />
+            <td style={totalTd} />
+          </tr>
+        </tbody>
+      </table>
     </div>
   )
 }

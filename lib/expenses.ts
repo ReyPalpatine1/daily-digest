@@ -38,8 +38,15 @@ export type ExpenseSummary = {
   yearTotal: number
   yearCount: number
   monthlyFixed: number
-  // 거래처별 월 고정비 구성(큰 순). 합계 = monthlyFixed.
-  fixedByVendor: { vendor: string; amount: number }[]
+}
+
+// 거래처별 월평균(지출 화면 그래프 보기의 오른쪽 카드).
+export type VendorAverage = {
+  vendor: string
+  monthlyAvg: number // 매월 평균 + 매년 평균÷12, 반올림 정수
+  latest: number // 가장 최근 1건 금액
+  monthlyCount: number
+  yearlyCount: number
 }
 
 export type MonthlyRecurring = {
@@ -87,8 +94,7 @@ function isNewer(a: ExpenseRow, b: ExpenseRow): boolean {
 //  - thisMonth: KST 이번 달 spent_on 합계(모든 주기)
 //  - yearTotal: KST 올해 합계(모든 주기)
 //  - monthlyFixed: (vendor+purpose)별 가장 최근 1건 기준. monthly면 금액(최근 62일 이내만),
-//    yearly면 금액/12(최근 400일 이내만), once 제외. 항목별로 반올림한 정수를 더한다
-//    (거래처별 구성의 합이 monthlyFixed와 정확히 일치하도록).
+//    yearly면 금액/12(최근 400일 이내만), once 제외. 항목별로 반올림한 정수를 더한다.
 export function computeExpenseSummary(rows: ExpenseRow[], now: Date = new Date()): ExpenseSummary {
   const today = kstToday(now)
   const yearStr = today.slice(0, 4)
@@ -111,7 +117,6 @@ export function computeExpenseSummary(rows: ExpenseRow[], now: Date = new Date()
     if (!prev || isNewer(r, prev)) latest.set(key, r)
   }
 
-  const byVendor = new Map<string, number>()
   let monthlyFixed = 0
   for (const r of latest.values()) {
     const age = daysBetween(r.spent_on, today)
@@ -121,8 +126,6 @@ export function computeExpenseSummary(rows: ExpenseRow[], now: Date = new Date()
     else if (r.cycle === 'yearly' && age <= YEARLY_WINDOW_DAYS) monthly = Math.round(amt / 12)
     if (monthly <= 0) continue
     monthlyFixed += monthly
-    const v = vendorName(r.vendor)
-    byVendor.set(v, (byVendor.get(v) ?? 0) + monthly)
   }
 
   return {
@@ -133,8 +136,36 @@ export function computeExpenseSummary(rows: ExpenseRow[], now: Date = new Date()
     yearTotal,
     yearCount,
     monthlyFixed,
-    fixedByVendor: sortedVendors(byVendor),
   }
+}
+
+// 거래처별 월평균 — 선택 연도('all'이면 전체)의 행 중 once 제외.
+//  - 거래처(vendor, 없으면 item)별로 monthly 행 평균(합/건수) + yearly 행 평균(합/건수)/12, 반올림 정수.
+//  - latest: 그 거래처 행 중 spent_on 최신(같은 날이면 나중에 넣은 것) 1건의 금액.
+//  ※ monthlyFixed와 달리 62일·400일 기간 조건을 쓰지 않는다 — 입력이 밀려도 0으로 떨어지지 않게.
+export function computeVendorAverages(rows: ExpenseRow[], year: number | 'all'): VendorAverage[] {
+  type Acc = { mSum: number; mCnt: number; ySum: number; yCnt: number; latest: ExpenseRow }
+  const map = new Map<string, Acc>()
+  for (const r of rows) {
+    if (r.cycle === 'once') continue
+    if (year !== 'all' && !r.spent_on.startsWith(`${year}-`)) continue
+    const key = (r.vendor ?? '').trim() || (r.item ?? '').trim() || NO_VENDOR
+    const amt = Number(r.krw_amount) || 0
+    const acc = map.get(key) ?? { mSum: 0, mCnt: 0, ySum: 0, yCnt: 0, latest: r }
+    if (r.cycle === 'monthly') { acc.mSum += amt; acc.mCnt++ }
+    else if (r.cycle === 'yearly') { acc.ySum += amt; acc.yCnt++ }
+    if (isNewer(r, acc.latest)) acc.latest = r
+    map.set(key, acc)
+  }
+  return [...map.entries()]
+    .map(([vendor, a]) => ({
+      vendor,
+      monthlyAvg: Math.round((a.mCnt ? a.mSum / a.mCnt : 0) + (a.yCnt ? a.ySum / a.yCnt / 12 : 0)),
+      latest: Number(a.latest.krw_amount) || 0,
+      monthlyCount: a.mCnt,
+      yearlyCount: a.yCnt,
+    }))
+    .sort((a, b) => b.monthlyAvg - a.monthlyAvg || a.vendor.localeCompare(b.vendor))
 }
 
 // 월별 정기 지출 — cycle='monthly'만 월별 합계 + 그 달의 거래처별 내역.
@@ -187,12 +218,26 @@ function csvCell(v: unknown): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
+const csvKrw = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+const csvForeignInt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+const csvForeignDec = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+// 외화: 정수면 소수점 없이, 아니면 소수 둘째 자리까지 + 천 단위 쉼표("22", "10.46", "1,234.50").
+function csvForeign(v: number | null): string {
+  if (v == null) return ''
+  const n = Number(v)
+  if (!Number.isFinite(n)) return ''
+  return Number.isInteger(n) ? csvForeignInt.format(n) : csvForeignDec.format(n)
+}
+
+// 금액 칸은 쉼표가 든 숫자 문자열이라 csvCell이 따옴표로 감싼다(열 밀림 방지).
+// 수식 방지는 문자열 칸 대상인데, 금액 문자열은 숫자·쉼표·점뿐이라 해당 없다.
 export function toExpenseCsv(rows: ExpenseRow[]): string {
   const lines = [CSV_HEADERS.map(csvCell).join(',')]
   for (const r of rows) {
     lines.push([
-      r.spent_on, r.item, r.vendor, r.purpose,
-      r.foreign_amount, r.currency, r.krw_amount,
+      r.spent_on.replace(/-/g, '.'), r.item, r.vendor, r.purpose,
+      csvForeign(r.foreign_amount), r.currency, csvKrw.format(Number(r.krw_amount) || 0),
       r.method, CYCLE_LABEL[r.cycle] ?? r.cycle, r.evidence, r.note,
     ].map(csvCell).join(','))
   }
