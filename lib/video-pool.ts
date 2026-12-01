@@ -682,7 +682,7 @@ export async function getSummariesFromPool(videoIds: string[], locale: Locale = 
 export async function getSummary(videoId: string, locale: Locale = 'ko'): Promise<PoolSummary | null> {
   const { data } = await supabase
     .from('video_summaries')
-    .select('video_id, locale, summary, key_points, timeline, model, summary_basis')
+    .select('video_id, locale, tldr, summary, key_points, timeline, model, summary_basis')
     .eq('video_id', videoId)
     .eq('locale', locale)
     .maybeSingle()

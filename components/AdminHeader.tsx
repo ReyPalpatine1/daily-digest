@@ -15,7 +15,7 @@ const ADMIN_BAR_FG = '#FAFAFA'
 const ADMIN_BAR_MUTED = '#71717A'
 const ADMIN_BAR_SUBTLE = '#1F1F1F'
 
-export type AdminNavKey = 'dashboard' | 'users' | 'payments' | 'errors' | 'reports' | 'feedback' | 'content' | 'system' | 'email'
+export type AdminNavKey = 'dashboard' | 'users' | 'payments' | 'expenses' | 'errors' | 'reports' | 'feedback' | 'content' | 'system' | 'email'
 
 export function AdminHeader({ activeKey, feedbackNewCount, errorsUnread, reportsNew }: { activeKey: AdminNavKey; feedbackNewCount?: number; errorsUnread?: number; reportsNew?: number }) {
   const router = useRouter()
@@ -70,6 +70,8 @@ export function AdminHeader({ activeKey, feedbackNewCount, errorsUnread, reports
     { key: 'errors', label: t('admin.menuErrors'), href: '/admin/errors' },
     { key: 'users', label: t('admin.menuUsers'), href: '/admin/users' },
     { key: 'payments', label: t('admin.menuPayments'), href: '/admin/payments' },
+    // 관리자 전용 지출 장부 — 관리자 화면 신규 문구는 한국어 하드코딩(i18n 키 없음).
+    { key: 'expenses', label: '지출', href: '/admin/expenses' },
     { key: 'reports', label: t('admin.menuReports'), href: '/admin/reports' },
     { key: 'feedback', label: t('admin.menuFeedback'), href: '/admin/feedback' },
     { key: 'content', label: t('admin.menuContent'), href: '/admin/content' },

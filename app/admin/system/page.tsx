@@ -6,12 +6,13 @@ import { useRouter } from 'next/navigation'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { AdminHeader } from '@/components/AdminHeader'
 import { usePending } from '@/lib/use-pending'
+import type { ExpenseSummary } from '@/lib/expenses'
 
 // /admin(대시보드)의 "시스템 상태" 섹션을 분리한 페이지.
 // 데이터는 기존 /api/admin/usage 응답의 system/api를 재사용한다.
-// 2단계: 외부 API 현황판 + 고정비 안내 + 바로가기 링크 모음 추가.
+// 2단계: 외부 API 현황판 + 지출 요약 + 바로가기 링크 모음 추가.
 // 시스템 상태(cron·발송 성공률·에러·DB 응답) 블록은 대시보드(/admin)로 복귀했다.
-// 이 페이지는 외부 API 현황 + 고정비 안내 + 바로가기 링크 전용.
+// 이 페이지는 외부 API 현황 + 지출 요약(/admin/expenses와 같은 서버 계산값) + 바로가기 링크 전용.
 type ApiEntry = {
   today: { count: number }
   monthTotal?: number
@@ -59,6 +60,8 @@ export default function AdminSystemPage() {
   const [stats, setStats] = useState<SystemStats | null>(null)
   const [adStats, setAdStats] = useState<AdClickStats | null>(null)
   const [shareStats, setShareStats] = useState<ShareStats | null>(null)
+  // 지출 요약 — /api/admin/expenses가 계산한 값을 그대로 쓴다(지출 화면과 같은 값).
+  const [expenseSummary, setExpenseSummary] = useState<ExpenseSummary | null>(null)
   const [loading, setLoading] = useState(true)
   // 수동 발송 도구 — 본인(관리자) 계정 대상으로만 실행한다.
   const [adminUserId, setAdminUserId] = useState<string | null>(null)
@@ -107,6 +110,19 @@ export default function AdminSystemPage() {
     }
   }, [])
 
+  // 지출 요약 — 실패해도 페이지는 뜨고 0으로 표시(?? 0).
+  const loadExpenseSummary = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/expenses', { cache: 'no-store' })
+      if (res.ok) {
+        const data = await res.json()
+        if (data?.summary) setExpenseSummary(data.summary)
+      }
+    } catch (e) {
+      console.error('[admin/system] loadExpenseSummary failed:', e)
+    }
+  }, [])
+
   useEffect(() => {
     let cancelled = false
     async function checkAdminAndLoad() {
@@ -121,11 +137,11 @@ export default function AdminSystemPage() {
       }
       setIsAdmin(true)
       setAdminUserId(user.id)
-      await Promise.all([loadStats(), loadAdStats(), loadShareStats()])
+      await Promise.all([loadStats(), loadAdStats(), loadShareStats(), loadExpenseSummary()])
     }
     checkAdminAndLoad()
     return () => { cancelled = true }
-  }, [router, loadStats, loadAdStats, loadShareStats])
+  }, [router, loadStats, loadAdStats, loadShareStats, loadExpenseSummary])
 
   const nf = new Intl.NumberFormat(locale === 'ko' ? 'ko-KR' : 'en-US')
   const dateLocale = locale === 'ko' ? 'ko-KR' : 'en-US'
@@ -194,7 +210,7 @@ export default function AdminSystemPage() {
     }
   }
 
-  // 유튜브 주소 하나를 요약해 관리자 메일로 발송.
+  // 유튜브 주소 하나를 요약해 관리자 메일로 발송 + 관리자 열람 기록에 추가.
   async function summarizeOne() {
     const url = oneUrl.trim()
     if (!url) return
@@ -216,7 +232,9 @@ export default function AdminSystemPage() {
       }
       setOneResult({
         ok: true,
-        text: `보냈습니다 · ${data.title ?? ''}${data.reused ? ' (기존 요약 재사용)' : ''}`,
+        text: `보냈습니다 · ${data.title ?? ''}${data.reused ? ' (기존 요약 재사용)' : ''} · ${
+          data.added ? '열람 기록에 추가됨' : '열람 기록 추가 안 됨(이미 있음 또는 기록 실패)'
+        }`,
       })
       setOneUrl('')
     } catch (e) {
@@ -362,26 +380,43 @@ export default function AdminSystemPage() {
           </div>
         </section>
 
-        {/* ===== 고정비 안내 (카드 클릭 시 해당 대시보드 이동) ===== */}
+        {/* ===== 지출 (값은 /api/admin/expenses 요약 — 지출 화면과 같은 계산) ===== */}
         <section style={{ marginTop: 28 }}>
-          <h2 style={sectionTitleStyle}>{t('adminSystem.costSectionTitle')}</h2>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+            <h2 style={sectionTitleStyle}>지출</h2>
+            <a href="/admin/expenses"
+              onClick={e => { e.preventDefault(); router.push('/admin/expenses') }}
+              style={{ fontSize: 12, color: 'var(--text-tertiary)', textDecoration: 'none', whiteSpace: 'nowrap' }}>
+              지출 장부 열기 →
+            </a>
+          </div>
           <div style={gridStyle}>
             {([
-              { key: 'cf', title: 'Cloudflare Workers', value: t('adminSystem.costCloudflareValue'), note: null as string | null, url: 'https://dash.cloudflare.com' },
-              { key: 'supabase', title: 'Supabase', value: t('adminSystem.costSupabaseValue'), note: t('adminSystem.costSupabaseNote'), url: 'https://supabase.com/dashboard/project/rqoztfncbgxofxeyguxm' },
-              { key: 'supadata', title: 'Supadata', value: t('adminSystem.costSupadataValue'), note: null, url: 'https://supadata.ai' },
-              { key: 'transcript', title: 'TranscriptAPI', value: t('adminSystem.costTranscriptValue'), note: null, url: 'https://transcriptapi.com' },
-              { key: 'domain', title: `${t('adminSystem.costDomainTitle')} (dailyvideodigest.com)`, value: t('adminSystem.costDomainValue'), note: null, url: 'https://dash.cloudflare.com' },
+              {
+                key: 'month', label: '이번 달 지출',
+                value: `${nf.format(expenseSummary?.thisMonth ?? 0)}원`,
+                sub: expenseSummary ? `${expenseSummary.year}년 ${expenseSummary.month}월 · ${nf.format(expenseSummary.thisMonthCount)}건` : '',
+              },
+              {
+                key: 'fixed', label: '월 고정비',
+                value: `약 ${nf.format(expenseSummary?.monthlyFixed ?? 0)}원`,
+                sub: '매월 항목 최근 금액 + 매년 항목 ÷ 12',
+              },
+              {
+                key: 'year', label: '올해 누적',
+                value: `${nf.format(expenseSummary?.yearTotal ?? 0)}원`,
+                sub: expenseSummary ? `${expenseSummary.year}년 · ${nf.format(expenseSummary.yearCount)}건` : '',
+              },
             ]).map(c => (
-              <a key={c.key} href={c.url} target="_blank" rel="noopener noreferrer"
-                style={{ ...cardStyle, display: 'block', textDecoration: 'none', cursor: 'pointer' }}>
-                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{c.title}</div>
-                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 8 }}>{c.value}</div>
-                {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>{c.note}</div>}
-              </a>
+              <div key={c.key} style={cardStyle}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{c.label}</div>
+                <div style={{ fontSize: 20, fontWeight: 600, color: 'var(--text-primary)', marginTop: 10, letterSpacing: -0.3 }}>
+                  {c.value}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, minHeight: 14 }}>{c.sub}</div>
+              </div>
             ))}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 10 }}>{t('adminSystem.costFooter')}</div>
         </section>
 
         {/* ===== 실행 도구 (관리자 본인 계정 수동 발송) ===== */}
@@ -405,7 +440,7 @@ export default function AdminSystemPage() {
           <div style={{ ...cardStyle, marginTop: 12 }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>영상 단건 요약</div>
             <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 6, marginBottom: 12, lineHeight: 1.6 }}>
-              유튜브 주소를 넣으면 요약해서 관리자 메일로 보냅니다.
+              유튜브 주소를 넣으면 요약해서 관리자 메일로 보내고 열람 기록에 추가합니다.
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input
@@ -438,8 +473,10 @@ export default function AdminSystemPage() {
           <h2 style={sectionTitleStyle}>{t('adminSystem.linksSectionTitle')}</h2>
           <div style={gridStyle}>
             {([
-              // 카드 클릭으로 대부분 이동 가능 → 카드와 안 겹치는 3개만 유지.
+              // 카드 클릭으로 이동 가능한 곳(Supadata·TranscriptAPI = 외부 API 카드)은 빼고, 카드가 없는 곳만 둔다.
               { url: 'https://console.cloud.google.com', label: t('adminSystem.linkGcp'), desc: t('adminSystem.linkGcpDesc') },
+              { url: 'https://dash.cloudflare.com', label: t('adminSystem.linkCloudflare'), desc: t('adminSystem.linkCloudflareDesc') },
+              { url: 'https://supabase.com/dashboard/project/rqoztfncbgxofxeyguxm', label: t('adminSystem.linkSupabase'), desc: t('adminSystem.linkSupabaseDesc') },
               { url: 'https://github.com/ReyPalpatine1/daily-digest', label: t('adminSystem.linkGithub'), desc: t('adminSystem.linkGithubDesc') },
               { url: 'https://dailyvideodigest.com', label: t('adminSystem.linkService'), desc: t('adminSystem.linkServiceDesc') },
             ]).map(l => (

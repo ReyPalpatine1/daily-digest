@@ -6,14 +6,17 @@ import { getSummary } from '@/lib/video-pool'
 import { sendDigestEmail } from '@/lib/mailer'
 import { logApiUsage, SYSTEM_USER_ID } from '@/lib/api-usage'
 
-// 관리자 단건 요약 도구 — 유튜브 주소 하나를 받아 요약해서 관리자 본인에게 메일로 보낸다.
+// 관리자 단건 요약 도구 — 유튜브 주소 하나를 받아 요약해서 관리자 본인에게 메일로 보내고,
+// 메일 발송이 성공하면 관리자 본인의 열람 기록(digests)에 1행 추가한다.
 // 정식 기능이 아니라 관리자가 가끔 쓰는 내부 도구다.
 //
 // 설계 원칙: 새 요약 로직을 만들지 않는다. 기존 부품(getTranscript → summarizeVideo →
 // sendDigestEmail)을 순서대로 부르기만 한다.
 //
 // 사용자 데이터에 영향을 주지 않는다:
-//  - 열람 기록(digests)에 쓰지 않는다 → 대시보드의 읽음 표시·히스토리가 흔들리지 않는다.
+//  - 열람 기록(digests)은 관리자 본인(user.id) 행에만 추가한다 → 다른 사용자의 히스토리는 그대로다.
+//    같은 관리자에게 같은 video_id 행이 이미 있으면(정기 발송분 등) 넣지 않는다.
+//    기록 실패는 응답을 실패로 만들지 않는다(메일은 이미 나갔다) → 로그만 남기고 added:false.
 //  - 공유 풀(videos)에 새 행을 만들지 않는다 → 정기 수집 대상이 늘지 않는다.
 //  - logType='admin' → 정기 발송 중복 판정(send-guard)과 환불 자격 판정
 //    (lib/refund-eligibility.ts의 digest/breaking/preview)에서 모두 빠진다.
@@ -129,6 +132,7 @@ export async function POST(request: Request) {
   if (existing) {
     reused = true
     summary = {
+      tldr: existing.tldr ?? undefined,
       summary: existing.summary ?? '',
       // 풀(JSONB)에서 온 값이 배열이 아닐 수 있음 → 메일 렌더의 .map() TypeError 방지
       keyPoints: Array.isArray(existing.key_points) ? existing.key_points : [],
@@ -187,7 +191,72 @@ export async function POST(request: Request) {
     return fail('send_failed', 502)
   }
 
-  return NextResponse.json({ ok: true, title: info.title, reused })
+  const added = await addAdminDigest(user.id, videoId, info, summary)
+
+  return NextResponse.json({ ok: true, title: info.title, reused, added })
+}
+
+// 관리자 본인의 열람 기록(digests)에 1행 추가. 컬럼 구성은 정기 발송(app/api/digest/route.ts)의
+// digests upsert와 같게 맞춘다. 이미 같은 video_id 행이 있으면 건드리지 않는다(정기 발송분 보존).
+// 실패해도 throw하지 않고 false만 돌려준다 — 메일은 이미 나갔으므로 응답을 실패로 만들지 않는다.
+async function addAdminDigest(
+  userId: string,
+  videoId: string,
+  info: VideoInfo,
+  summary: SummaryResult
+): Promise<boolean> {
+  try {
+    // Cloudflare 호환: env는 함수 내부에서 읽는다.
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
+    const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_KEY!
+    const service = createClient(supabaseUrl, supabaseServiceRoleKey)
+
+    const { data: dup, error: dupError } = await service
+      .from('digests')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('video_id', videoId)
+      .limit(1)
+    if (dupError) {
+      console.error(`[admin/summarize-one] digests 중복 확인 실패 (${videoId}): ${dupError.message}`)
+      return false
+    }
+    if (dup && dup.length > 0) {
+      console.log(`[admin/summarize-one] 열람 기록에 이미 있음 → 추가 생략 (${videoId})`)
+      return false
+    }
+
+    // digests.key_points는 text[] — 풀(JSONB)에서 온 객체 요소가 섞일 수 있어 문자열로 정규화.
+    const keyPoints = (Array.isArray(summary.keyPoints) ? summary.keyPoints : []).map((p: any) =>
+      typeof p === 'string' ? p : (p?.point ?? p?.text ?? JSON.stringify(p))
+    )
+    const { error } = await service.from('digests').insert({
+      user_id: userId,
+      channel_alias: info.channelTitle,
+      channel_emoji: DEFAULT_EMOJI,
+      category_name: '단건 요약',
+      video_id: videoId,
+      video_title: info.title,
+      video_url: `https://youtube.com/watch?v=${videoId}`,
+      published_at: info.publishedAt,
+      summary: summary.summary,
+      tldr: summary.tldr ?? null,
+      key_points: keyPoints,
+      timeline: Array.isArray(summary.timeline) ? summary.timeline : [],
+      is_breaking: false,
+      is_read: false,
+      summary_basis: summary.summaryBasis ?? null,
+      fail_reason: null,
+    })
+    if (error) {
+      console.error(`[admin/summarize-one] digests 추가 실패 (${videoId}): ${error.message}`)
+      return false
+    }
+    return true
+  } catch (e) {
+    console.error(`[admin/summarize-one] digests 추가 예외 (${videoId}):`, e)
+    return false
+  }
 }
 
 // 새로 만든 요약을 기존 저장 경로(video_summaries)에 남긴다 — 같은 영상을 다음에 또
