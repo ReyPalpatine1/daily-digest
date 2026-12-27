@@ -24,6 +24,11 @@ export async function runDailyCleanup(): Promise<boolean> {
       const { error } = await supabase.rpc('delete_old_digests')
       if (error) throw new Error(error.message)
     },
+    // Supabase Auth 로그인 기록 3개월 경과분 (처리방침 제3조). sql/login_log_retention.sql
+    login_logs: async () => {
+      const { error } = await supabase.rpc('delete_old_login_logs')
+      if (error) throw new Error(error.message)
+    },
     error_log: cleanupOldErrorLogs,
     shares: cleanupExpiredShares,
     payment_archive: cleanupExpiredPaymentArchive, // 매월 1일(KST)만 동작 — 결제 보관 기록 5년 경과분
