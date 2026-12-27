@@ -4,6 +4,7 @@ import { getChannelId } from '@/lib/youtube'
 import { sendAdminFailureAlert } from '@/lib/admin-alert'
 import { logErrorEvent } from '@/lib/error-log'
 import { deliverBreaking } from '@/lib/delivery'
+import { EmailDailyLimitError } from '@/lib/email-quota'
 import { syncUserPlan } from '@/lib/plan-sync'
 import { getRecentPoolVideos, getSummary, summarizeNow, matchesKeyword } from '@/lib/video-pool'
 import type { Locale } from '@/lib/i18n/translations'
@@ -257,7 +258,8 @@ async function runBreaking(userId: string): Promise<{ status: number; body: any 
       } catch (e) {
         await markBreakingFailed(userId, video.video_id, String(e))
         console.error(`[breaking] 발송 실패 user=${userId} video=${video.video_id}:`, e)
-        await logErrorEvent({
+        // 하루 발송 상한은 관리자에게 따로 알리므로 오류로 쌓지 않는다.
+        if (!(e instanceof EmailDailyLimitError)) await logErrorEvent({
           source: 'breaking',
           videoId: video.video_id,
           videoTitle: video.title,

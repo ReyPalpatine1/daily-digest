@@ -8,6 +8,7 @@ import { logErrorEvent, cleanupOldErrorLogs } from '@/lib/error-log'
 import { cleanupExpiredShares } from '@/lib/share'
 import { cleanupExpiredPaymentArchive } from '@/lib/payments-archive'
 import { deliverDigest, deliverBreaking, deliverEmptyDigest } from '@/lib/delivery'
+import { EmailDailyLimitError } from '@/lib/email-quota'
 import { syncUserPlan } from '@/lib/plan-sync'
 import { markScheduledSent, markScheduledFailed, getLastScheduledSent, logManualSend, tryStartBreaking, markBreakingSent, markBreakingFailed, hasDigestSentToday } from '@/lib/send-guard'
 import { getVideosFromPool, getSummariesFromPool, summarizeNow, matchesKeyword, MAX_SUMMARY_ATTEMPTS, SUMMARY_LOOKBACK_DAYS } from '@/lib/video-pool'
@@ -520,7 +521,8 @@ async function runDigest(
         } catch (e) {
           await markBreakingFailed(userId, item.video.videoId, String(e))
           console.error(`[digest] 속보 메일 실패 (${item.video.videoId}):`, e)
-          await logErrorEvent({
+          // 하루 발송 상한은 관리자에게 따로 알리므로 오류로 쌓지 않는다.
+          if (!(e instanceof EmailDailyLimitError)) await logErrorEvent({
             source: 'breaking',
             videoId: item.video.videoId,
             videoTitle: item.video.title,
@@ -616,7 +618,8 @@ async function runDigest(
     if (cronSlot) {
       try { await markScheduledFailed(userId, cronSlot.sendDate, String(error)) } catch { /* 기록 실패는 무시 */ }
     }
-    await logErrorEvent({ source: 'digest', failDetail: `digest 처리 실패 (userId=${userId}, trigger=${trigger}): ${String(error)}` })
+    // 하루 발송 상한은 관리자에게 따로 알리므로 오류로 쌓지 않는다(다음 예약 작업에서 다시 시도한다).
+    if (!(error instanceof EmailDailyLimitError)) await logErrorEvent({ source: 'digest', failDetail: `digest 처리 실패 (userId=${userId}, trigger=${trigger}): ${String(error)}` })
     return { status: 500, body: { error: '서버 오류' } }
   }
 }

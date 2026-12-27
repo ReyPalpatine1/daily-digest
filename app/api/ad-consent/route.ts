@@ -4,8 +4,8 @@ import { setAdConsent } from '@/lib/ad-consent'
 
 // 설정 탭의 광고성 정보 수신 동의 토글. body { consent: boolean } (로그인 필수).
 // 확인창 없이 즉시 처리한다(철회를 어렵게 하면 안 된다 — 정보통신망법 제50조).
-// 켜기: ad_consent=true·ad_consent_at=now·ad_reconfirm_notified_at=null → 채널 재활성화 → 동의 통지 메일.
-// 끄기: ad_consent=false·ad_withdrawn_at=now → 채널 한도 재적용 → 철회 통지 메일.
+// 켜기: ad_consent=true·ad_consent_at=now·ad_reconfirm_notified_at=null → 채널 재활성화 → 동의 통지 예약.
+// 끄기: ad_consent=false·ad_withdrawn_at=now → 채널 한도 재적용 → 철회 통지 예약.
 export async function POST(req: Request) {
   const user = await getAuthedUser()
   if (!user) {

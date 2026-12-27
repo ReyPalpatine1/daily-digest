@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js'
 import { sendAdminBillingIssueEmail, sendAdminBulkErrorEmail, sendAdminFeedbackEmail, sendAdminNewErrorsEmail, sendAdminServiceIssueEmail, sendAdminShareReportEmail, type FailedItem, type DigestTrigger } from './mailer'
 import { sendTelegramMessage } from './telegram'
 import { logErrorEvent } from './error-log'
+import { claimEmailVolumeAlerts } from './email-quota'
 import { nowUtc } from './time'
 
 // Cloudflare Workers 호환: process.env는 요청 처리 시점에 채워지므로 lazy 생성.
@@ -445,5 +446,46 @@ export async function sendAdminGeminiBillingAlert(detail: string): Promise<void>
     }
   } catch (e) {
     console.error('[admin-alert] Gemini 결제 오류 알림 처리 예외:', e)
+  }
+}
+
+// 하루 메일 발송량이 상한의 80%·100%에 닿았음을 관리자에게 알린다 — 단계마다 하루 한 번.
+// /api/cron(15분마다)에서 호출한다. 어떤 실패도 throw하지 않는다.
+export async function sendAdminEmailVolumeAlerts(): Promise<void> {
+  try {
+    const alerts = await claimEmailVolumeAlerts()
+    if (!alerts.length) return
+    const alertSettings = await getAdminAlertSettings()
+    if (!alertSettings.notify_email && !alertSettings.notify_telegram) return
+
+    for (const alert of alerts) {
+      const headline = alert.level === 100
+        ? '하루 메일 발송 상한에 도달했습니다'
+        : '하루 메일 발송량이 상한의 80%를 넘었습니다'
+      const lines = [
+        `${alert.day} 발송 ${alert.total}통 / 상한 ${alert.limit}통, 보내지 않은 시도 ${alert.blocked}건`,
+        alert.level === 100
+          ? '정기 요약 메일도 멈췄습니다. 결제·이용 기간 안내 같은 필수 통지만 계속 발송합니다.'
+          : '인증·환영·미리보기 메일은 이미 멈췄습니다. 정기 요약 메일은 상한까지 계속 발송합니다.',
+        '회원이 늘어난 것이라면 Cloudflare 변수 EMAIL_DAILY_LIMIT 값을 올려 주세요.',
+      ]
+      if (alertSettings.notify_email) {
+        try {
+          await sendAdminServiceIssueEmail(headline, lines)
+        } catch (e) {
+          console.error('[admin-alert] 발송량 이메일 알림 실패:', e)
+        }
+      }
+      if (alertSettings.notify_telegram) {
+        try {
+          const chatId = await findAdminTelegramChatId()
+          if (chatId) await sendTelegramMessage(chatId, [`🔴 ${headline}`, ...lines].map(escapeTg).join('\n'))
+        } catch (e) {
+          console.error('[admin-alert] 발송량 텔레그램 알림 실패:', e)
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[admin-alert] 발송량 알림 처리 예외:', e)
   }
 }

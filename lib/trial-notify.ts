@@ -60,6 +60,25 @@ async function resolveSettings(
   }
 }
 
+type NoticeFlag = 'trial_ending_notified_at' | 'trial_ended_notified_at'
+
+// 발송권 선점 — 플래그가 비어 있을 때만 채운다. 예약 작업이 겹쳐도 한 번만 true.
+async function claimNotice(userId: string, flag: NoticeFlag, at: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('profiles').update({ [flag]: at }).eq('id', userId).is(flag, null).select('id')
+  if (error) {
+    console.error(`[trial-notify] 선점 실패 user=${userId}:`, error.message)
+    return false
+  }
+  return (data?.length ?? 0) > 0
+}
+
+// 보내지 못했으면 이번 선점을 되돌려 다음 실행에서 다시 시도되게 한다.
+async function releaseNotice(userId: string, flag: NoticeFlag, at: string): Promise<void> {
+  const { error } = await supabase.from('profiles').update({ [flag]: null }).eq('id', userId).eq(flag, at)
+  if (error) console.error(`[trial-notify] 선점 되돌리기 실패 user=${userId}:`, error.message)
+}
+
 // 종료 전날 1통(예고), 종료 당일 1통(무료 플랜 전환 안내).
 // trialing(체험)과 onetime(1개월권)은 발송 함수(문구)만 다르고 판정·플래그 구조는 동일.
 // trial_ending_notified_at / trial_ended_notified_at 플래그로 계정당 1회만 발송되므로
@@ -97,18 +116,16 @@ export async function runTrialNotifications(): Promise<void> {
         // (가) 종료 당일 — 이미 만료
         if (expires <= now && !p.trial_ended_notified_at) {
           await syncUserPlan(p.id) // free 강등 + 채널/발송 정리
-          // 발송이 예외 없이 끝난 경우에만 아래(로그·플래그)가 실행된다.
-          // 실패 시 바깥 catch로 빠져 플래그가 안 남고, 다음 run에서 재시도된다.
-          await (isOnetime ? sendPassEndedEmail(to, locale) : sendTrialEndedEmail(to, locale))
-          console.log(`[trial-notify] 종료 안내 발송 완료: ${p.id}`)
-          const { error: flagError } = await supabase
-            .from('profiles')
-            .update({ trial_ended_notified_at: now.toISOString() })
-            .eq('id', p.id)
-          if (flagError) {
-            // 발송은 됐으므로 다음 run에서 중복 발송될 수 있음
-            console.error(`[trial-notify] 플래그 기록 실패(중복 발송 가능) user=${p.id}:`, flagError)
+          // 플래그를 먼저 선점한 뒤 보낸다. 실패하면 되돌려 다음 run에서 재시도된다.
+          const claimedAt = now.toISOString()
+          if (!(await claimNotice(p.id, 'trial_ended_notified_at', claimedAt))) continue
+          try {
+            await (isOnetime ? sendPassEndedEmail(to, locale) : sendTrialEndedEmail(to, locale))
+          } catch (e) {
+            await releaseNotice(p.id, 'trial_ended_notified_at', claimedAt)
+            throw e
           }
+          console.log(`[trial-notify] 종료 안내 발송 완료: ${p.id}`)
           continue
         }
 
@@ -119,8 +136,15 @@ export async function runTrialNotifications(): Promise<void> {
           !p.trial_ending_notified_at
         ) {
           const endDate = dateKey(expires) // KST 'YYYY-MM-DD'
-          // (가)와 동일 — 발송 성공 후에만 로그·플래그 기록, 실패 시 다음 run에서 재시도.
-          await (isOnetime ? sendPassEndingEmail(to, endDate, locale) : sendTrialEndingEmail(to, endDate, locale))
+          // (가)와 동일 — 선점 후 발송, 실패 시 되돌려 다음 run에서 재시도.
+          const claimedAt = now.toISOString()
+          if (!(await claimNotice(p.id, 'trial_ending_notified_at', claimedAt))) continue
+          try {
+            await (isOnetime ? sendPassEndingEmail(to, endDate, locale) : sendTrialEndingEmail(to, endDate, locale))
+          } catch (e) {
+            await releaseNotice(p.id, 'trial_ending_notified_at', claimedAt)
+            throw e
+          }
           console.log(`[trial-notify] 종료 예고 발송 완료: ${p.id}`)
           // 텔레그램 보강(선택자 한정, best-effort — 실패해도 플래그·흐름에 영향 없음).
           // 당일 알림은 이메일만 유지(만료 시 텔레그램 채널이 닫히므로) — 전날에만 추가.
@@ -142,17 +166,9 @@ export async function runTrialNotifications(): Promise<void> {
           } catch (e) {
             console.error(`[trial-notify] 전날 텔레그램 보강 실패(무시) user=${p.id}:`, e)
           }
-          const { error: flagError } = await supabase
-            .from('profiles')
-            .update({ trial_ending_notified_at: now.toISOString() })
-            .eq('id', p.id)
-          if (flagError) {
-            // 발송은 됐으므로 다음 run에서 중복 발송될 수 있음
-            console.error(`[trial-notify] 플래그 기록 실패(중복 발송 가능) user=${p.id}:`, flagError)
-          }
         }
       } catch (e) {
-        // 한 명의 실패가 나머지 유저를 막지 않게 한다. 플래그가 안 남았으므로 다음 run에서 재시도된다.
+        // 한 명의 실패가 나머지 유저를 막지 않게 한다. 선점을 되돌렸으므로 다음 run에서 재시도된다.
         console.error(`[trial-notify] 발송 실패 user=${p.id}:`, e)
       }
     }

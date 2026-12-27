@@ -18,6 +18,7 @@ import {
   buildSubEndedHtml,
   buildAdConsentNoticeHtml,
   buildAdReconfirmHtml,
+  buildEmailVerifyHtml,
   formatEmailDate,
   dummyDigestItems,
   dummyBreakingItem,
@@ -29,7 +30,7 @@ type EmailType =
   | 'digest' | 'breaking' | 'error' | 'welcome'
   | 'trialEnding' | 'trialEnded' | 'passEnding' | 'passEnded'
   | 'renewFailed' | 'subEnded'
-  | 'adConsentAgree' | 'adConsentWithdraw' | 'adReconfirm'
+  | 'adConsentAgree' | 'adConsentWithdraw' | 'adReconfirm' | 'emailVerify'
 
 export default function EmailPreviewPage() {
   const router = useRouter()
@@ -80,6 +81,8 @@ export default function EmailPreviewPage() {
         return buildAdConsentNoticeHtml(emailLocale, 'withdraw', formatEmailDate(nowUtc(), emailLocale))
       case 'adReconfirm':
         return buildAdReconfirmHtml(emailLocale, formatEmailDate(new Date(nowUtc().getTime() - 2 * 365 * 24 * 60 * 60 * 1000), emailLocale), '#')
+      case 'emailVerify':
+        return buildEmailVerifyHtml(emailLocale, adminEmail ?? 'user@example.com', '#', 60)
       case 'breaking':
         return buildBreakingHtml(dummyBreakingItem(emailLocale), 'Daily Video Digest', emailLocale, adminEmail)
       case 'welcome':
@@ -116,6 +119,7 @@ export default function EmailPreviewPage() {
     { key: 'adConsentAgree', label: '광고 동의 통지' },
     { key: 'adConsentWithdraw', label: '광고 철회 통지' },
     { key: 'adReconfirm', label: '광고 동의 2년 재확인' },
+    { key: 'emailVerify', label: '수신 이메일 인증' },
   ]
 
   const segBtn = (active: boolean): React.CSSProperties => ({
