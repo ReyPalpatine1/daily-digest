@@ -9,6 +9,7 @@ import { logErrorEvent } from './error-log'
 import { claimEmailVolumeAlerts } from './email-quota'
 import { claimApiBudgetAlerts, type ApiBudgetAlert } from './api-budget'
 import { nowUtc } from './time'
+import { adminUserIds } from './route-auth'
 
 // Cloudflare Workers 호환: process.env는 요청 처리 시점에 채워지므로 lazy 생성.
 function makeServiceClient() {
@@ -51,21 +52,22 @@ export async function getAdminAlertSettings(): Promise<AdminAlertSettings> {
   return { notify_email: true, notify_telegram: false, last_error_alert_at: null }
 }
 
-// 관리자 텔레그램 chat_id 조회: ADMIN_EMAILS → profiles → settings.telegram_chat_id.
+// 관리자 텔레그램 chat_id 조회: ADMIN_USER_IDS(없으면 ADMIN_EMAILS → profiles) → settings.telegram_chat_id.
 // 여러 관리자 중 첫 번째로 연결된 chat_id를 사용. 없으면 null.
 export async function findAdminTelegramChatId(): Promise<string | null> {
   try {
     // env는 함수 내부에서 읽는다 (Cloudflare 호환)
     const adminEmails = (process.env.ADMIN_EMAILS ?? '')
       .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-    if (!adminEmails.length) return null
-
     const supabase = getSupabase()
-    const { data: profiles } = await supabase
-      .from('profiles')
-      .select('id, email')
-      .in('email', adminEmails)
-    const ids = (profiles ?? []).map(p => (p as any).id).filter(Boolean)
+    let ids = adminUserIds()
+    if (!ids.length && adminEmails.length) {
+      const { data: profiles } = await supabase
+        .from('profiles')
+        .select('id, email')
+        .in('email', adminEmails)
+      ids = (profiles ?? []).map(p => (p as any).id).filter(Boolean)
+    }
     if (!ids.length) return null
 
     const { data: settings } = await supabase
@@ -466,6 +468,15 @@ async function sendServiceIssue(alertSettings: AdminAlertSettings, headline: str
     } catch (e) {
       console.error(`[admin-alert] 텔레그램 알림 실패 (${headline}):`, e)
     }
+  }
+}
+
+// 이상 행동 경고 1건 — 쿨타임은 lib/security-watch.ts가 맡는다. 어떤 실패도 throw하지 않는다.
+export async function sendAdminSecurityAlert(headline: string, lines: string[]): Promise<void> {
+  try {
+    await sendServiceIssue(await getAdminAlertSettings(), headline, lines, '🚨')
+  } catch (e) {
+    console.error('[admin-alert] 이상 행동 알림 처리 예외:', e)
   }
 }
 

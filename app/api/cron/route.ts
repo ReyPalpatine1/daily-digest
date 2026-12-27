@@ -8,6 +8,7 @@ import { runAdConsentNotices, runAdReconfirmNotices } from '@/lib/ad-consent'
 import { cleanupEmailGuardRecords } from '@/lib/email-quota'
 import { cleanupRateLimits } from '@/lib/rate-limit'
 import { cleanupApiBudgetRecords } from '@/lib/api-budget'
+import { runSecurityWatch } from '@/lib/security-watch'
 import { sendAdminApiBudgetAlerts, sendAdminEmailVolumeAlerts } from '@/lib/admin-alert'
 
 // Cloudflare Workers는 모듈 로드 시점엔 process.env가 비어 있고 "요청 처리 시점"에
@@ -80,6 +81,7 @@ export async function GET(req: Request) {
     try { await runAdConsentNotices() } catch (e) { console.error('[cron] 광고 동의 통지 실패(무시):', e) }
     await sendAdminEmailVolumeAlerts()
     await sendAdminApiBudgetAlerts()
+    try { await runSecurityWatch() } catch (e) { console.error('[cron] 이상 행동 확인 실패(무시):', e) }
 
     // 광고성 정보 수신 동의 2년 재확인 통지 — 하루 1번만: KST 10시대 첫 실행(00~14분)에서만 돈다.
     // (cron이 15분 간격이라 이 창에는 하루 한 번만 들어온다. 그 실행을 놓친 날은 다음 날 처리 —

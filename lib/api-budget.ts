@@ -46,6 +46,10 @@ function limitsOf(service: ApiService): { day: number; month: number | null } {
   }
 }
 
+export function apiBudgetDailyLimit(service: ApiService): number {
+  return limitsOf(service).day
+}
+
 // 100만 토큰당 달러(= 토큰당 100만분의 1달러). 출력에는 생각(thinking) 토큰이 포함된다.
 const GEMINI_PRICES: Record<string, { input: number; output: number }> = {
   'gemini-3.1-flash-lite': { input: 0.25, output: 1.5 },

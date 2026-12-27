@@ -7,6 +7,7 @@
 // @ts-ignore `.open-next/worker.js`는 빌드(opennextjs-cloudflare build) 시점에 생성된다.
 import { default as handler } from "./.open-next/worker.js";
 import { canonicalRedirect } from "./lib/canonical-host";
+import { countRejection, flushRejections } from "./lib/edge-metrics";
 
 // OpenNext가 전역 선언한 빈 CloudflareEnv 인터페이스에 cron에 필요한 변수만 보강(추가적·안전).
 // (전체 wrangler types 생성본은 런타임 타입으로 전역 Response.json() 등을 unknown으로 덮어써
@@ -14,6 +15,8 @@ import { canonicalRedirect } from "./lib/canonical-host";
 declare global {
   interface CloudflareEnv {
     CRON_SECRET: string;
+    NEXT_PUBLIC_SUPABASE_URL?: string;
+    SUPABASE_SERVICE_KEY?: string;
   }
 }
 
@@ -26,7 +29,10 @@ export default {
     const canonical = canonicalRedirect(request.url, BASE_URL);
     if (canonical) return Response.redirect(canonical, 308);
 
-    return handler.fetch(request, env, ctx);
+    const response: Response = await handler.fetch(request, env, ctx);
+    // 이상 행동 감지용 거절 횟수 집계. 응답을 늦추지 않도록 응답 뒤에 저장한다.
+    if (countRejection(response.status, new URL(request.url).pathname)) ctx.waitUntil(flushRejections(env));
+    return response;
   },
 
   // Cron Triggers 진입점. 기존 GitHub Actions와 동일:
