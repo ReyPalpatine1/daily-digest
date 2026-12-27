@@ -9,6 +9,7 @@ import type { CSSProperties } from 'react'
 import { X } from 'lucide-react'
 import { usePending } from '@/lib/use-pending'
 import ConfirmModal, { ModalText } from '@/components/ConfirmModal'
+import Turnstile from '@/components/Turnstile'
 import { getT } from '@/lib/i18n/server-t'
 import type { Locale } from '@/lib/i18n/translations'
 
@@ -47,36 +48,42 @@ function optionStyle(selected: boolean): CSSProperties {
 }
 
 export default function ReportModal({
-  token, locale, onClose,
-}: { token: string; locale: Locale; onClose: () => void }) {
+  token, locale, siteKey, onClose,
+}: { token: string; locale: Locale; siteKey: string | null; onClose: () => void }) {
   const t = getT(locale)
   const [reason, setReason] = useState<Reason | null>(null)
   const [detail, setDetail] = useState('')
   const [done, setDone] = useState(false)
-  const [failed, setFailed] = useState(false)
+  // 실패 안내 문구의 번역 키(없으면 null)
+  const [failedKey, setFailedKey] = useState<string | null>(null)
+  // 자동 등록 방지 토큰 — 한 번만 쓸 수 있어 제출할 때마다 위젯을 새로 그린다(key 증가).
+  const [humanToken, setHumanToken] = useState<string | null>(null)
+  const [widgetKey, setWidgetKey] = useState(0)
   // 제출 진행 표시 — 200ms 이내 응답에선 켜지지 않는다(lib/use-pending.ts)
   const { pending: submitting, run: runSubmit } = usePending()
 
-  const canSubmit = reason !== null && !submitting
+  const canSubmit = reason !== null && !submitting && (!siteKey || humanToken !== null)
 
   async function handleSubmit() {
     if (!canSubmit) return
-    setFailed(false)
+    setFailedKey(null)
     await runSubmit(async () => {
       const res = await fetch('/api/share-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, reason, detail: detail.trim() || undefined }),
+        body: JSON.stringify({ token, reason, detail: detail.trim() || undefined, turnstileToken: humanToken ?? undefined }),
       })
       const data = await res.json().catch(() => ({}))
       if (res.ok && data.ok) {
         setDone(true)
         return
       }
-      setFailed(true)
+      setFailedKey(res.status === 429 ? 'common.tooManyRequests' : 'share.reportFailed')
     }).catch(() => {
-      setFailed(true)
+      setFailedKey('share.reportFailed')
     })
+    setHumanToken(null)
+    setWidgetKey(k => k + 1)
   }
 
   // 접수 완료 — 입력 폼이 아니라 확인창이므로 공용 ConfirmModal로 그린다(공유 언어).
@@ -171,6 +178,17 @@ export default function ReportModal({
               />
             </div>
 
+            {siteKey && (
+              <Turnstile
+                key={widgetKey}
+                siteKey={siteKey}
+                action="share_report"
+                locale={locale}
+                onToken={setHumanToken}
+                onError={() => setFailedKey('share.reportCheckFailed')}
+              />
+            )}
+
             {/* 신고하기 */}
             <button
               type="button"
@@ -186,12 +204,12 @@ export default function ReportModal({
               {submitting ? t('common.processing') : t('share.reportSubmit')}
             </button>
 
-            {failed && (
+            {failedKey && (
               <div style={{
                 marginTop: 10, textAlign: 'center',
                 fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6,
               }}>
-                {t('share.reportFailed')}
+                {t(failedKey)}
               </div>
             )}
           </>

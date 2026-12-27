@@ -5,6 +5,7 @@ import { consentRequiredResponse } from '@/lib/consent'
 import { PRICE_MONTHLY, ORDER_NAME, makeOrderId, isOnetimeAvailableOnServer } from '@/lib/billing'
 import { checkPurchaseBlock } from '@/lib/purchase-guard'
 import { findUnsettledPayment } from '@/lib/billing-settle'
+import { rateLimited } from '@/lib/rate-limit'
 
 // 1개월권(단건 결제) 주문번호 발급 — 결제창을 열기 "전에" 서버가 주문을 만들어 둔다.
 //
@@ -61,6 +62,9 @@ export async function POST() {
   if (unsettled.row) {
     return NextResponse.json({ error: 'payment_pending' }, { status: 409 })
   }
+
+  const limited = await rateLimited('billing_order', user.id)
+  if (limited) return limited
 
   const orderId = makeOrderId(user.id, 'onetime')
 

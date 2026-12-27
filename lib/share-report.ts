@@ -27,15 +27,12 @@ export const SHARE_REPORT_REASON_LABEL: Record<ShareReportReason, string> = {
   other: '기타',
 }
 
-// 도배 방지 기준 — 같은 신고자(reporter_hash)에 대해
-//  · 같은 공유(token)를 10분 내 다시 신고 → 거부
-//  · 1시간 내 5건을 넘는 신고 → 거부
+// 같은 신고자(reporter_hash)가 같은 공유(token)를 10분 내 다시 신고하면 거부한다.
+// 1시간 5건 제한은 호출하는 라우트가 lib/rate-limit.ts(share_report)로 먼저 확인한다.
 const DUPLICATE_WINDOW_MS = 10 * 60_000
-const BURST_WINDOW_MS = 60 * 60_000
-const BURST_LIMIT = 5
 
 // 신고 접수. 성공 { ok: true } / 도배 차단 { ok: false, reason }.
-// 사유 코드: 'duplicate'(같은 공유 재신고) | 'rate_limited'(단시간 다발) | 'insert_failed'
+// 사유 코드: 'duplicate'(같은 공유 재신고) | 'insert_failed'
 export async function createShareReport(params: {
   token: string
   reason: ShareReportReason
@@ -61,17 +58,6 @@ export async function createShareReport(params: {
     console.error('[share-report] 중복 신고 조회 실패:', dupError.message)
   } else if (dup && dup.length > 0) {
     return { ok: false, reason: 'duplicate' }
-  }
-
-  const { count, error: burstError } = await supabase
-    .from('share_reports')
-    .select('*', { count: 'exact', head: true })
-    .eq('reporter_hash', params.reporterHash)
-    .gt('created_at', new Date(now - BURST_WINDOW_MS).toISOString())
-  if (burstError) {
-    console.error('[share-report] 신고 건수 조회 실패:', burstError.message)
-  } else if (typeof count === 'number' && count >= BURST_LIMIT) {
-    return { ok: false, reason: 'rate_limited' }
   }
 
   // ── 스냅샷 ──────────────────────────────────────────────────

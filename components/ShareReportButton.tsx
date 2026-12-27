@@ -8,8 +8,9 @@ import ReportModal from './ReportModal'
 import { getT } from '@/lib/i18n/server-t'
 import type { Locale } from '@/lib/i18n/translations'
 
+// siteKey: Turnstile 사이트 키(꺼져 있으면 null).
 // locale: 공유자가 고른 언어 — 공유 페이지의 나머지 문구와 같은 언어로 버튼·신고 창을 낸다.
-export default function ShareReportButton({ token, locale }: { token: string; locale: Locale }) {
+export default function ShareReportButton({ token, locale, siteKey }: { token: string; locale: Locale; siteKey: string | null }) {
   const [open, setOpen] = useState(false)
   const t = getT(locale)
 
@@ -25,7 +26,7 @@ export default function ShareReportButton({ token, locale }: { token: string; lo
         }}>
         {t('share.report')}
       </button>
-      {open && <ReportModal token={token} locale={locale} onClose={() => setOpen(false)} />}
+      {open && <ReportModal token={token} locale={locale} siteKey={siteKey} onClose={() => setOpen(false)} />}
     </>
   )
 }

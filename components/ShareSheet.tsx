@@ -277,7 +277,7 @@ export default function ShareSheet({ videoId, videoTitle, tldr, keyPoints, timel
           // 무시
         }
       } else {
-        setErrorMsg(t('share.createFailed'))
+        setErrorMsg(t(res.status === 429 ? 'common.tooManyRequests' : 'share.createFailed'))
       }
     } catch {
       setErrorMsg(t('share.createFailed'))

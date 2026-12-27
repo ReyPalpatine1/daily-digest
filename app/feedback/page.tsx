@@ -88,7 +88,7 @@ export default function FeedbackPage() {
         setSubmitted(true)
         return
       }
-      showToast('feedback.errorToast')
+      showToast(res.status === 429 ? 'common.tooManyRequests' : 'feedback.errorToast')
     }).catch(() => {
       showToast('feedback.errorToast')
     })

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAuthedUser } from '@/lib/route-auth'
 import { setAdConsent } from '@/lib/ad-consent'
+import { rateLimited } from '@/lib/rate-limit'
 
 // 설정 탭의 광고성 정보 수신 동의 토글. body { consent: boolean } (로그인 필수).
 // 확인창 없이 즉시 처리한다(철회를 어렵게 하면 안 된다 — 정보통신망법 제50조).
@@ -15,6 +16,12 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null) as { consent?: unknown } | null
   if (!body || typeof body.consent !== 'boolean') {
     return NextResponse.json({ error: 'invalid_request' }, { status: 400 })
+  }
+
+  // 다시 켜는 요청만 제한한다. 철회(끄기)는 횟수와 관계없이 항상 처리한다.
+  if (body.consent) {
+    const limited = await rateLimited('ad_consent_on', user.id)
+    if (limited) return limited
   }
 
   const result = await setAdConsent(user.id, body.consent, 'ad-consent')

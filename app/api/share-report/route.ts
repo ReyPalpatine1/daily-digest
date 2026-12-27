@@ -8,6 +8,8 @@ import {
 import { sendAdminShareReportAlert } from '@/lib/admin-alert'
 import { isValidTokenFormat } from '@/lib/share'
 import { hashVisitor, resolveClientIp } from '@/lib/visit-guard'
+import { ipSubject, rateLimited } from '@/lib/rate-limit'
+import { verifyTurnstile } from '@/lib/turnstile'
 
 // 공유 페이지 문제 신고 — 로그인 불필요(외부인이 보는 공개 페이지에서 신고하므로).
 // POST만 export → 다른 메서드는 Next.js가 405로 응답한다.
@@ -19,6 +21,7 @@ export async function POST(req: Request) {
     token?: string
     reason?: string
     detail?: string
+    turnstileToken?: unknown
   }
 
   // token: 필수
@@ -33,8 +36,17 @@ export async function POST(req: Request) {
   }
   const reason = body.reason as ShareReportReason
 
+  // 자동 등록 방지 확인 → 같은 IP의 1시간 5건 제한. 확인을 먼저 해서 봇이 공용 IP의 횟수를 소진하지 못하게 한다.
+  const human = await verifyTurnstile(req, body.turnstileToken, 'share_report')
+  if (human !== 'ok') {
+    return NextResponse.json({ error: `turnstile_${human}` }, { status: human === 'failed' ? 403 : 503 })
+  }
+  const ip = resolveClientIp(req)
+  const limited = await rateLimited('share_report', ipSubject(ip))
+  if (limited) return limited
+
   // 신고자 식별용 해시 — 원본 IP는 저장하지 않는다(해시 알고리즘은 lib/visit-guard.ts 공용).
-  const reporterHash = await hashVisitor(resolveClientIp(req))
+  const reporterHash = await hashVisitor(ip)
 
   const result = await createShareReport({
     token,
@@ -43,7 +55,7 @@ export async function POST(req: Request) {
     reporterHash,
   })
 
-  // 도배 차단·저장 실패도 사용자에겐 성공처럼 보이게 한다(신고 접수 여부를 탐지하지 못하도록).
+  // 같은 공유의 중복 신고·저장 실패도 사용자에겐 성공처럼 보이게 한다(신고 접수 여부를 탐지하지 못하도록).
   // 서버 로그에는 남겨 운영 중 확인할 수 있게 한다.
   if (!result.ok) {
     console.log(`[share-report] 신고 미접수(token=${token}, reason=${result.reason})`)

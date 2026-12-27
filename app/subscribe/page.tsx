@@ -209,7 +209,7 @@ function SubscribeContent() {
         return
       }
       if (!res.ok || !order?.orderId) {
-        showToast('adminUsers.actionFailed')
+        showToast(res.status === 429 ? 'common.tooManyRequests' : 'adminUsers.actionFailed')
         setSubmitting(false)
         return
       }

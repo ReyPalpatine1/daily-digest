@@ -3,6 +3,7 @@ import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { sendAdminFeedbackAlert } from '@/lib/admin-alert'
+import { rateLimited } from '@/lib/rate-limit'
 
 // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로(요청 시점에 채워짐)
 // env는 이 함수를 호출하는 핸들러 안에서 읽어 넘긴다.
@@ -65,6 +66,9 @@ export async function POST(req: Request) {
   const type = ALLOWED_TYPES.includes(body.type as any) ? (body.type as string) : 'general'
 
   const locale = typeof body.locale === 'string' && body.locale ? body.locale : null
+
+  const limited = await rateLimited('feedback', user.id)
+  if (limited) return limited
 
   const serviceClient = createClient(supabaseUrl, supabaseServiceRoleKey)
   // status / is_public / created_at 은 DB 기본값 사용
