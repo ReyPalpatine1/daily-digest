@@ -4,7 +4,7 @@ import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { normalizeChannelUrl } from '@/lib/channel-url'
 import { resolveChannel, channelTitleById, canonicalChannelUrl } from '@/lib/youtube'
-import { channelLimitFor } from '@/lib/channel-limit'
+import { AD_CONSENT_CHANNEL_BONUS, FREE_CHANNEL_BASE, PRO_CHANNEL_LIMIT, channelLimitFor } from '@/lib/channel-limit'
 import { consentRequiredResponse } from '@/lib/consent'
 import { rateLimited } from '@/lib/rate-limit'
 
@@ -16,6 +16,23 @@ function isProPlan(plan: string | null | undefined, planExpiresAt: string | null
     return new Date(planExpiresAt) > new Date()
   }
   return false
+}
+
+function channelLimitResponse(isPro: boolean, limit: number) {
+  return NextResponse.json(
+    {
+      error: isPro
+        ? `Pro는 채널을 최대 ${limit}개까지 추가할 수 있습니다.`
+        : `무료 플랜은 최대 ${limit}개까지 추가 가능합니다.`,
+      code: 'CHANNEL_LIMIT',
+      limit,
+    },
+    { status: 403 }
+  )
+}
+
+function channelDuplicateResponse() {
+  return NextResponse.json({ error: '이미 추가된 채널입니다.', code: 'CHANNEL_DUPLICATE' }, { status: 409 })
 }
 
 export async function POST(request: Request) {
@@ -101,18 +118,7 @@ export async function POST(request: Request) {
   // Pro가 이미 20개를 넘게 갖고 있어도 기존 채널은 그대로 두고 새 추가만 막는다.
   const limit = channelLimitFor(isPro, profile?.ad_consent)
 
-  if (activeCount >= limit) {
-    return NextResponse.json(
-      {
-        error: isPro
-          ? `Pro는 채널을 최대 ${limit}개까지 추가할 수 있습니다.`
-          : `무료 플랜은 최대 ${limit}개까지 추가 가능합니다.`,
-        code: 'CHANNEL_LIMIT',
-        limit,
-      },
-      { status: 403 }
-    )
-  }
+  if (activeCount >= limit) return channelLimitResponse(isPro, limit)
 
   const limited = await rateLimited('channel_add', user.id)
   if (limited) return limited
@@ -134,10 +140,7 @@ export async function POST(request: Request) {
       ? ch.channel_id === channelId
       : normalizeChannelUrl(ch.url) === normalizedCanonical
   )) {
-    return NextResponse.json(
-      { error: '이미 추가된 채널입니다.', code: 'CHANNEL_DUPLICATE' },
-      { status: 409 }
-    )
+    return channelDuplicateResponse()
   }
 
   // === 채널 이름 — 입력값 우선, 비어 있으면 해석 응답의 채널 제목 ===
@@ -150,10 +153,32 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'invalid_channel_url' }, { status: 400 })
   }
 
-  // === 채널 추가 (서비스 권한으로 삽입) ===
-  // 회원이 DB에 직접 넣으면 위의 채널 수 제한을 건너뛰므로, 회원 권한의 INSERT는 막고
+  // === 채널 추가 (서비스 권한) ===
+  // 회원이 DB에 직접 넣으면 채널 수 제한을 건너뛰므로 회원 권한의 INSERT는 막혀 있고
   // (sql/security_hardening_2.sql) 추가는 이 경로로만 한다.
+  // 위의 확인과 저장 사이에 다른 요청이 끼어들 수 있으므로, 한도·중복은 DB가 회원 행을 잠그고 다시 확인한다.
   const serviceClient = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_KEY!)
+  const { data: result, error: addError } = await serviceClient.rpc('add_channel', {
+    p_user_id: user.id,
+    p_url: canonicalUrl,
+    p_channel_id: channelId,
+    p_alias: alias,
+    p_emoji: emoji,
+    p_category_id: categoryId,
+    p_free_limit: FREE_CHANNEL_BASE,
+    p_consent_bonus: AD_CONSENT_CHANNEL_BONUS,
+    p_pro_limit: PRO_CHANNEL_LIMIT,
+  })
+  if (!addError) {
+    if (result?.status === 'limit') return channelLimitResponse(result.pro === true, result.limit)
+    if (result?.status === 'duplicate') return channelDuplicateResponse()
+    return NextResponse.json({ success: true, channel: result?.channel })
+  }
+  // sql/channel_limit.sql을 아직 실행하지 않은 DB(PGRST202: 함수 없음)에서는 이전 방식으로 저장한다.
+  if (addError.code !== 'PGRST202') {
+    console.error('[channels] 채널 저장 실패:', user.id, addError.message)
+    return NextResponse.json({ error: 'server_error' }, { status: 500 })
+  }
   const { data: inserted, error: insertError } = await serviceClient
     .from('channels')
     .insert({

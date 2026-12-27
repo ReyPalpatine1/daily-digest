@@ -22,7 +22,7 @@ function getSupabase(): ServiceClient {
 // 이 경우 영상 관련 컬럼은 결제 식별자를 담는다 — video_id=order_id(멱등성 키이자 중복 알림
 // 방지 워터마크), channel_name=user_id. 관리자 오류 화면은 두 값을 텍스트로만 표시하므로
 // 새 테이블·마이그레이션 없이 기존 적재·조회 경로를 그대로 재사용할 수 있다.
-export type ErrorSource = 'summary' | 'digest' | 'breaking' | 'collect' | 'preview' | 'billing'
+export type ErrorSource = 'summary' | 'digest' | 'breaking' | 'collect' | 'preview' | 'billing' | 'cleanup'
 
 export type ErrorLogEntry = {
   source: ErrorSource

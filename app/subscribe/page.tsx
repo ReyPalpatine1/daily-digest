@@ -151,7 +151,7 @@ function SubscribeContent() {
         router.replace('/subscribe?mode=pay')
         return
       }
-      showToast('adminUsers.actionFailed')
+      showToast(data.error === 'trial_check_failed' ? 'subscribe.trialCheckFailed' : 'adminUsers.actionFailed')
     } catch {
       showToast('adminUsers.actionFailed')
     } finally {

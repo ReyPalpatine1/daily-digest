@@ -39,6 +39,7 @@ export type TrialProfile = {
 
 export type TrialEligibility = {
   eligible: boolean
+  unavailable?: boolean // 자격을 확인하지 못함 — 체험을 주지 않고 잠시 뒤 다시 시도하게 한다
   profile: TrialProfile | null
   emailHash: string | null
   platformId: string | null
@@ -50,7 +51,7 @@ export async function checkTrialEligibility(
   serviceClient: SupabaseClient,
   user: User
 ): Promise<TrialEligibility> {
-  const { data: profile } = await serviceClient
+  const { data: profile, error: profileError } = await serviceClient
     .from('profiles')
     .select('plan, plan_status, trial_used, plan_expires_at')
     .eq('id', user.id)
@@ -58,6 +59,11 @@ export async function checkTrialEligibility(
 
   const emailHash = user.email ? await hashEmail(user.email) : null
   const platformId = getPlatformId(user)
+
+  if (profileError) {
+    console.error('[trial-guard] 프로필 조회 실패 → 체험 보류:', profileError.message)
+    return { eligible: false, unavailable: true, profile: null, emailHash, platformId }
+  }
 
   if (profile?.trial_used) {
     return { eligible: false, profile, emailHash, platformId }
@@ -75,7 +81,8 @@ export async function checkTrialEligibility(
       .or(orConditions.join(','))
       .limit(1)
     if (historyError) {
-      console.error('[trial-guard] trial_history 조회 실패:', historyError.message)
+      console.error('[trial-guard] trial_history 조회 실패 → 체험 보류:', historyError.message)
+      return { eligible: false, unavailable: true, profile, emailHash, platformId }
     }
     if (history && history.length > 0) {
       return { eligible: false, profile, emailHash, platformId }

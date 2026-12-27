@@ -4,12 +4,9 @@ import React from 'react'
 
 export type PlanBadgeKind = 'FREE' | 'PRO' | 'VIP' | 'ADMIN'
 
-// 관리자 이메일 + plan 으로 표시할 뱃지 종류 판정.
-// ADMIN_EMAILS 포함 계정은 plan 과 무관하게 ADMIN.
-export function getPlanBadge(email: string | null | undefined, plan: string | null | undefined): PlanBadgeKind {
-  const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '')
-    .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-  if (email && adminEmails.includes(email.toLowerCase())) return 'ADMIN'
+// 표시할 뱃지 종류 판정. 관리자 여부는 서버(/api/admin/users)가 내려주며, plan 과 무관하게 ADMIN.
+export function getPlanBadge(isAdmin: boolean, plan: string | null | undefined): PlanBadgeKind {
+  if (isAdmin) return 'ADMIN'
   if (plan === 'vip') return 'VIP'
   if (plan === 'pro') return 'PRO'
   return 'FREE'

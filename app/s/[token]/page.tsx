@@ -259,7 +259,7 @@ export default async function SharePage({ params }: PageProps) {
   let visitorHash: string | null = null
   if (countView) {
     try {
-      visitorHash = await hashVisitor(resolveClientIpFromHeaders(h))
+      visitorHash = hashVisitor(resolveClientIpFromHeaders(h))
     } catch (e) {
       console.error('[share] 방문자 해시 계산 실패(중복 판정 생략):', e)
     }

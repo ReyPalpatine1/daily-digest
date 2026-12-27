@@ -31,7 +31,12 @@ This version has breaking changes — APIs, conventions, and file structure may 
 - isPro 판정은 lib/supabase.ts의 checkIsPro 헬퍼를 쓸 것. 새로 만들지 말 것.
 - localStorage 'demo_pro' 같은 임시 플래그로 플랜을 판정하지 말 것 (실제 DB 기준).
 
+## 관리자 판정
+- 서버는 lib/route-auth.ts의 isAdminUser(ADMIN_USER_IDS 기준), 화면은 lib/admin-client.ts의 fetchIsAdmin만 쓸 것.
+  관리자 이메일·ID를 NEXT_PUBLIC_ 변수나 화면 코드에 넣지 말 것.
+
 ## AI / 외부 API
+- 유료·할당량 API(Gemini, 자막, YouTube)는 호출 전에 lib/api-budget.ts로 사용량을 선점하고 호출 뒤 정산할 것.
 - Gemini 모델은 gemini-3.1-flash-lite(기본) / gemini-2.5-flash(폴백) 고정.
   gemini-flash-latest 같은 -latest(실험) 모델은 503 폭주하므로 쓰지 말 것.
 - Gemini 응답 JSON은 복구 파서로 방어 + generationConfig에 responseMimeType:"application/json".

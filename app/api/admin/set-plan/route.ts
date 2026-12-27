@@ -2,14 +2,15 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
+import { isAdminUser } from '@/lib/route-auth'
+import { bumpSecurityCounter } from '@/lib/security-watch'
 import { enforceChannelLimit, activateAllChannels, restoreDeliveryToEmail } from '@/lib/plan-sync'
 import { invalidateUsersCache } from '../users/route'
 
 export async function POST(request: Request) {
   // === 관리자 권한 확인 ===
   // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로(요청 시점에 채워짐)
-  // env는 핸들러 안에서 읽는다. 최상단에서 읽으면 adminEmails가 빈 배열이 되어 403이 난다.
-  const adminEmails = (process.env.ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
+  // env는 핸들러 안에서 읽는다. 최상단에서 읽으면 값이 비어 있어 403이 난다.
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_KEY!
@@ -36,7 +37,7 @@ export async function POST(request: Request) {
   if (userError || !user?.email) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  if (!adminEmails.includes(user.email.toLowerCase())) {
+  if (!isAdminUser(user)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -167,6 +168,9 @@ export async function POST(request: Request) {
   } else {
     await activateAllChannels(targetUserId)   // VIP 지정 → 전체 활성
   }
+
+  // 다른 회원의 플랜을 짧은 시간에 여러 번 바꾸면 관리자에게 알린다(본인 계정의 개발용 전환은 제외).
+  if (targetUserId !== user.id) await bumpSecurityCounter('admin_set_plan')
 
   // 플랜 변경 즉시 통계에 반영되도록 users 캐시 무효화
   invalidateUsersCache()

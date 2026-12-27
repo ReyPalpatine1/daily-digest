@@ -1,6 +1,7 @@
 // 방문자 식별 해시 + 반복 집계 억제 판정.
 // 목적은 "집계 정확도"이지 접근 차단이 아니다 → 판정이 실패하면 조용히 통과(=집계함)한다.
 // ⚠️ SUPABASE_SERVICE_KEY 사용 → 서버에서만 import.
+import { createHmac } from 'crypto'
 import { createClient } from '@supabase/supabase-js'
 
 // Cloudflare Workers는 모듈 로드 시점엔 process.env가 비어 있고 "요청 처리 시점"에
@@ -22,14 +23,10 @@ function getSupabase(): ServiceClient {
 const DEDUPE_WINDOW_MS = 30 * 60_000
 
 // 방문자 식별용 해시 — 원본 IP는 저장하지 않는다.
-// Cloudflare Workers 호환을 위해 Node 'crypto'가 아닌 Web Crypto 사용(lib/trial-guard.ts와 동일).
-// ※ 알고리즘을 바꾸면 기존 share_reports의 reporter_hash와 어긋나므로 변경 금지.
-export async function hashVisitor(ip: string): Promise<string> {
-  const data = new TextEncoder().encode(ip)
-  const digest = await crypto.subtle.digest('SHA-256', data)
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
+// IP는 경우의 수가 적어 단순 해시는 되돌릴 수 있다 → 서버 비밀키를 넣은 HMAC을 쓴다.
+// 이 값은 10~30분 안의 반복을 묶는 데만 쓰므로 키가 바뀌어도 문제가 없다.
+export function hashVisitor(ip: string): string {
+  return createHmac('sha256', process.env.SUPABASE_SERVICE_KEY!).update(`visitor:${ip}`).digest('hex')
 }
 
 // cf-connecting-ip(Cloudflare) 우선, 없으면 x-forwarded-for 첫 값.

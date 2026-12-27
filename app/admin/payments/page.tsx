@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { fetchIsAdmin } from '@/lib/admin-client'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { AdminHeader } from '@/components/AdminHeader'
 import { ExternalLink, Search, X } from 'lucide-react'
@@ -111,9 +112,9 @@ export default function AdminPaymentsPage() {
       const { data: { user } } = await supabase.auth.getUser()
       if (cancelled) return
       if (!user) { router.push('/'); return }
-      const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '')
-        .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-      if (!adminEmails.includes((user.email ?? '').toLowerCase())) {
+      const admin = await fetchIsAdmin(user.id)
+      if (cancelled) return
+      if (!admin) {
         router.push('/dashboard')
         return
       }

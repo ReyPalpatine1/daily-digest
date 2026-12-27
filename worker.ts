@@ -59,5 +59,15 @@ export default {
     } catch (e) {
       console.error("[scheduled] /api/cron 실패:", e);
     }
+
+    // 3) 보관 기간이 지난 기록 정리 — KST 4시대에만 부른다(하루 한 번 실행은 DB가 보장).
+    if (new Date().getUTCHours() === 19) {
+      try {
+        const res = await fetch(`${BASE_URL}/api/cleanup`, { headers });
+        console.log(`[scheduled] /api/cleanup status=${res.status}`);
+      } catch (e) {
+        console.error("[scheduled] /api/cleanup 실패:", e);
+      }
+    }
   },
 };

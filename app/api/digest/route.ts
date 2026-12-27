@@ -4,9 +4,7 @@ import { getChannelId } from '@/lib/youtube'
 import { nowUtc, dateKey, digestRangeUtc, resolveTimeZone } from '@/lib/time'
 import { DigestTrigger } from '@/lib/mailer'
 import { sendAdminFailureAlert } from '@/lib/admin-alert'
-import { logErrorEvent, cleanupOldErrorLogs } from '@/lib/error-log'
-import { cleanupExpiredShares } from '@/lib/share'
-import { cleanupExpiredPaymentArchive } from '@/lib/payments-archive'
+import { logErrorEvent } from '@/lib/error-log'
 import { deliverDigest, deliverBreaking, deliverEmptyDigest } from '@/lib/delivery'
 import { EmailDailyLimitError } from '@/lib/email-quota'
 import { syncUserPlan } from '@/lib/plan-sync'
@@ -581,12 +579,6 @@ async function runDigest(
       console.log(`[digest] 관리자 오류 알림 시도: userId=${userId}, failedCount=${failedItems.length}`)
       await sendAdminFailureAlert(userName, settings.email, userId, failedItems, trigger)
     }
-
-    // 오래된 기록 삭제 (digests 30일 + error_log 30일 + 만료 공유 링크 7일 유예)
-    await supabase.rpc('delete_old_digests')
-    await cleanupOldErrorLogs()
-    await cleanupExpiredShares()
-    await cleanupExpiredPaymentArchive() // 매월 1일(KST)만 동작 — 결제 보관 기록 5년 경과분
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
     const successCount = digestItems.length - failedItems.length

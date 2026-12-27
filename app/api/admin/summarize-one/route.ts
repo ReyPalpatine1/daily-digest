@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { getAuthedUser, isAdminEmail } from '@/lib/route-auth'
+import { getAuthedUser, isAdminUser } from '@/lib/route-auth'
 import { getTranscript, summarizeVideo, type SummaryResult } from '@/lib/gemini'
 import { getSummary } from '@/lib/video-pool'
 import { sendDigestEmail } from '@/lib/mailer'
@@ -115,7 +115,7 @@ export async function POST(request: Request) {
   // 관리자 권한 확인 — ADMIN_EMAILS 대조. route-auth의 헬퍼가 env를 함수 내부에서 읽는다.
   const user = await getAuthedUser()
   if (!user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!isAdminEmail(user.email)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!isAdminUser(user)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await request.json().catch(() => ({}))
   const videoId = extractVideoId(typeof body?.url === 'string' ? body.url : '')

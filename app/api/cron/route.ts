@@ -5,9 +5,6 @@ import { tryStartScheduled } from '@/lib/send-guard'
 import { runTrialNotifications } from '@/lib/trial-notify'
 import { runRenewals } from '@/lib/billing-renew'
 import { runAdConsentNotices, runAdReconfirmNotices } from '@/lib/ad-consent'
-import { cleanupEmailGuardRecords } from '@/lib/email-quota'
-import { cleanupRateLimits } from '@/lib/rate-limit'
-import { cleanupApiBudgetRecords } from '@/lib/api-budget'
 import { runSecurityWatch } from '@/lib/security-watch'
 import { sendAdminApiBudgetAlerts, sendAdminEmailVolumeAlerts } from '@/lib/admin-alert'
 
@@ -89,9 +86,6 @@ export async function GET(req: Request) {
     // 실패해도 다이제스트 발송을 막지 않는다.
     if (zoned.hour === AD_RECONFIRM_KST_HOUR && zoned.minute < 15) {
       try { await runAdReconfirmNotices() } catch (e) { console.error('[cron] 광고 동의 재확인 통지 실패(무시):', e) }
-      try { await cleanupEmailGuardRecords() } catch (e) { console.error('[cron] 이메일 인증·발송량 기록 정리 실패(무시):', e) }
-      try { await cleanupApiBudgetRecords() } catch (e) { console.error('[cron] API 사용량 기록 정리 실패(무시):', e) }
-      try { await cleanupRateLimits() } catch (e) { console.error('[cron] 요청 제한 기록 정리 실패(무시):', e) }
     }
 
     const { data: allSettings, error } = await supabase
