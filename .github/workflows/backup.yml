@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           FILENAME="backup-$(date -u +%Y%m%d-%H%M).sql.gz"
           echo "FILENAME=$FILENAME" >> "$GITHUB_ENV"
-          /usr/lib/postgresql/17/bin/pg_dump "$SUPABASE_DB_URL" --no-owner --no-privileges | gzip > "$FILENAME"
+          /usr/lib/postgresql/17/bin/pg_dump "$SUPABASE_DB_URL" --no-owner | gzip > "$FILENAME"
           ls -lh "$FILENAME"
 
       - name: Upload to R2
