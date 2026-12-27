@@ -41,7 +41,13 @@ jobs:
         run: |
           set -euo pipefail
           PW=$(openssl rand -hex 16); echo "::add-mask::$PW"; echo "PW=$PW" >> "$GITHUB_ENV"
-          docker run -q -d --name rc --network none -e POSTGRES_PASSWORD="$PW" public.ecr.aws/supabase/postgres:17.4.1.074 >/dev/null
+          # 같은 공식 이미지를 배포하는 곳이 여럿이라, 한 곳이 한도에 걸리면 다음 곳에서 받는다
+          IMG=""
+          for reg in ghcr.io docker.io public.ecr.aws; do
+            docker pull -q "$reg/supabase/postgres:17.4.1.074" && { IMG="$reg/supabase/postgres:17.4.1.074"; break; }
+          done
+          [ -n "$IMG" ]
+          docker run -d --name rc --network none -e POSTGRES_PASSWORD="$PW" "$IMG" >/dev/null
           run() { docker exec -e PGPASSWORD="$PW" rc psql -h 127.0.0.1 -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -At "$@"; }
           ready() { for _ in $(seq 60); do run -c 'select 1' >/dev/null 2>&1 && return 0; sleep 2; done; echo "임시 DB가 뜨지 않음"; return 1; }
           ready
