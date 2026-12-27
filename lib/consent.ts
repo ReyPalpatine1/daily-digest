@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 
 // 동의 당시 약관 버전 — 이용약관 시행일과 맞춘다(profiles.terms_version에 기록).
-export const TERMS_VERSION = '2026-11-24'
+export const TERMS_VERSION = '2026-12-27'
 
 // 동의 전 계정이면 403 { error: 'consent_required' }, 조회 실패면 500, 동의했으면 null.
 // 조회 실패를 "동의함"으로 넘기지 않는다(동의 없이 기능이 열리는 구멍 방지).
