@@ -6,6 +6,7 @@ import { nowUtc } from './time'
 import { getTranscript, summarizeVideo } from './gemini'
 import { logErrorEvent } from './error-log'
 import { sendAdminGeminiBillingAlert } from './admin-alert'
+import { claimSummaryJob, finishSummaryJob, YoutubeMeter } from './api-budget'
 import type { Locale } from './i18n/translations'
 
 // Cloudflare Workers는 모듈 로드 시점엔 process.env가 비어 있고 "요청 처리 시점"에
@@ -47,6 +48,9 @@ const SUMMARY_CONCURRENCY = 5
 // 요약 재시도 상한. 비공개/삭제 등 영구 실패 영상이 15분 cron마다 무한 재시도되며
 // Supadata 크레딧(실패도 1크레딧)·Gemini 호출을 낭비하는 것을 막는다.
 export const MAX_SUMMARY_ATTEMPTS = 3
+// 다른 작업이 같은 영상을 요약 중일 때 결과를 기다리는 간격과 횟수(최대 15초)
+const BUSY_WAIT_MS = 2500
+const BUSY_WAIT_TRIES = 6
 
 // 60초 함수 budget 보호용 시간 컷오프 (ms, 실행 시작 기준)
 const COLLECT_CUTOFF_MS = 35_000 // 이후엔 새 채널 수집 중단 (다음 주기로 이월)
@@ -102,7 +106,8 @@ export function isShort(durationSeconds?: number, title?: string): boolean {
 }
 
 // 채널의 업로드 재생목록 ID (channels.list contentDetails, 1 unit)
-async function getUploadsPlaylistId(channelId: string): Promise<string | null> {
+async function getUploadsPlaylistId(channelId: string, meter: YoutubeMeter): Promise<string | null> {
+  if (!(await meter.take(1))) return null
   // Cloudflare 호환: env는 함수 내부에서 읽는다.
   const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY!
   const res = await fetch(
@@ -121,8 +126,12 @@ type PlaylistVideo = { videoId: string; title: string; publishedAt: string }
 // playlistItems 한 페이지 (1 unit)
 async function fetchPlaylistItems(
   playlistId: string,
+  meter: YoutubeMeter,
   pageToken?: string
 ): Promise<{ items: PlaylistVideo[]; nextPageToken?: string; error?: boolean }> {
+  // 하루 할당량 상한이면 첫 페이지를 부르지 않는다(다음 주기에 이어서 수집).
+  // 이미 첫 페이지를 받은 뒤엔 끝까지 받는다 — 중간에 멈추면 뒤쪽 영상을 영영 놓친다.
+  if (!(await meter.take(1, { force: Boolean(pageToken) }))) return { items: [], error: true }
   // Cloudflare 호환: env는 함수 내부에서 읽는다.
   const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY!
   const url =
@@ -147,12 +156,13 @@ async function fetchPlaylistItems(
 type VideoDetail = { durationSeconds: number; description: string; title: string; liveBroadcastContent: string }
 
 // 영상 상세 배치 (videos.list contentDetails+snippet, 50개당 1 unit)
-async function getVideoDetailsBatch(videoIds: string[]): Promise<Map<string, VideoDetail>> {
+async function getVideoDetailsBatch(videoIds: string[], meter: YoutubeMeter): Promise<Map<string, VideoDetail>> {
   // Cloudflare 호환: env는 함수 내부에서 읽는다.
   const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY!
   const out = new Map<string, VideoDetail>()
   for (let i = 0; i < videoIds.length; i += 50) {
     const batch = videoIds.slice(i, i + 50)
+    await meter.take(1, { force: true }) // 길이를 모르면 쇼츠까지 요약하게 되므로 막지 않고 세기만 한다
     const res = await fetch(
       `https://www.googleapis.com/youtube/v3/videos?part=contentDetails,snippet&id=${batch.join(',')}&key=${YOUTUBE_API_KEY}`
     )
@@ -177,6 +187,8 @@ async function getVideoDetailsBatch(videoIds: string[]): Promise<Map<string, Vid
 // 라이브/예정 영상의 현재 상태 재확인 (videos.list snippet, 1 unit).
 // 확인 실패 시 null → 이번 주기는 건너뜀 (자막 API 크레딧 낭비 방지).
 async function fetchLiveBroadcastContent(videoId: string): Promise<string | null> {
+  const meter = new YoutubeMeter()
+  if (!(await meter.take(1))) return null
   try {
     // Cloudflare 호환: env는 함수 내부에서 읽는다.
     const apiKey = process.env.YOUTUBE_API_KEY!
@@ -188,6 +200,8 @@ async function fetchLiveBroadcastContent(videoId: string): Promise<string | null
     return data.items[0]?.snippet?.liveBroadcastContent ?? 'none'
   } catch {
     return null
+  } finally {
+    await meter.finish()
   }
 }
 
@@ -207,13 +221,13 @@ async function getChannelState(channelId: string): Promise<ChannelState | null> 
 }
 
 // 한 채널의 새 영상을 videos 테이블에 적재. 새로 적재한 개수 반환.
-async function collectChannelVideos(channel: UniqueChannel): Promise<number> {
+async function collectChannelVideos(channel: UniqueChannel, meter: YoutubeMeter): Promise<number> {
   const state = await getChannelState(channel.channelId)
 
   // uploads 재생목록 ID (캐시 우선)
   let playlistId = state?.uploads_playlist_id ?? channel.uploadsPlaylistId ?? null
   if (!playlistId) {
-    playlistId = await getUploadsPlaylistId(channel.channelId)
+    playlistId = await getUploadsPlaylistId(channel.channelId, meter)
     if (playlistId) {
       // channels 행에도 캐시 (해당 채널 구독 행 전부)
       await supabase.from('channels').update({ uploads_playlist_id: playlistId }).eq('channel_id', channel.channelId)
@@ -230,7 +244,7 @@ async function collectChannelVideos(channel: UniqueChannel): Promise<number> {
   const newVideos: PlaylistVideo[] = []
   let pageToken: string | undefined
   for (let page = 0; page < MAX_PAGES; page++) {
-    const res = await fetchPlaylistItems(playlistId, pageToken)
+    const res = await fetchPlaylistItems(playlistId, meter, pageToken)
     if (res.error) break
 
     let reachedOld = false
@@ -251,7 +265,7 @@ async function collectChannelVideos(channel: UniqueChannel): Promise<number> {
   }
 
   // 상세(길이/설명) 배치 조회 → 쇼츠 판별 + videos upsert
-  const details = await getVideoDetailsBatch(newVideos.map(v => v.videoId))
+  const details = await getVideoDetailsBatch(newVideos.map(v => v.videoId), meter)
   const rows = newVideos.map(v => {
     const d = details.get(v.videoId)
     // 라이브/예정 영상은 요약 대상이 아님 → 수집 시점에 사유를 함께 기록 (요약 주기에서 skip)
@@ -389,7 +403,7 @@ async function bumpSummaryAttempts(video: PendingVideo, cause: 'no_source' | 'te
   }
 }
 
-// Gemini 결제 오류(선불 잔액 소진 등) 보류 — 자막 크레딧 소진 보류와 같은 원칙.
+// Gemini 결제 오류(선불 잔액 소진 등)·비용 상한 도달 보류 — 자막 크레딧 소진 보류와 같은 원칙.
 // 우리 쪽 사정이므로 summary_attempts를 올리지 않고(3회 상한에 닿아 temporary로 확정되면 충전 후에도
 // 재요약되지 않는다) transcript_checked도 건드리지 않는다. 'pending'이면 다음 주기에 다시 뽑히고,
 // 요약이 생기면 digest 라우트의 사후 갱신이 열람 기록까지 채운다.
@@ -398,11 +412,11 @@ async function holdForGeminiBilling(video: PendingVideo, detail: string): Promis
     .from('videos')
     .update({
       fail_reason: 'pending',
-      fail_detail: `Gemini 결제 오류(크레딧 소진) → 다음 주기 재시도: ${detail}`.slice(0, 500),
+      fail_detail: `Gemini 사용 불가(결제 오류·비용 상한) → 다음 주기 재시도: ${detail}`.slice(0, 500),
     })
     .eq('video_id', video.video_id)
   if (error) console.error(`❌ 보류 상태 기록 실패 (${video.video_id}): ${error.message}`)
-  console.log(`⏸ Gemini 결제 오류 → 요약 보류, 다음 주기 재시도: ${video.video_id}`)
+  console.log(`⏸ Gemini 사용 불가 → 요약 보류, 다음 주기 재시도: ${video.video_id}`)
 }
 
 // 영상 1개 요약 → video_summaries upsert. 4b 수집·4c 폴백 공용.
@@ -412,11 +426,32 @@ async function holdForGeminiBilling(video: PendingVideo, detail: string): Promis
 //   기존 video.description만으로 요약(소진 API를 더 두드리지 않음 / 자막 없음 확정 영상 재호출 방지).
 // options.geminiBillingError가 있으면(이번 실행에서 이미 결제 오류 감지) 자막·Gemini 모두 호출하지 않고
 //   바로 보류 처리한다 — 같은 결제 계정이라 다시 불러도 실패하고 자막 크레딧만 낭비된다.
-type StoreResult = { stored: boolean; transcriptExhausted: boolean; geminiBillingError?: string }
+// 같은 영상을 두 작업이 동시에 요약하지 않도록 DB에서 선점한 뒤 summarizeClaimed를 실행한다.
+//   busy=다른 작업이 요약 중(이번엔 건너뜀). 요약에 실패·보류되면 받아 둔 자막을 남겨 다음 시도에 다시 쓴다.
+type StoreResult = { stored: boolean; transcriptExhausted: boolean; geminiBillingError?: string; busy?: boolean; keepTranscript?: string }
 async function summarizeAndStore(
   video: PendingVideo,
   locale: Locale = 'ko',
   options?: { skipTranscript?: boolean; geminiBillingError?: string }
+): Promise<StoreResult> {
+  const job = await claimSummaryJob(video.video_id, locale)
+  if (job.state !== 'ok') return { stored: job.state === 'done', transcriptExhausted: false, busy: job.state === 'busy' }
+  let keep = job.transcript
+  try {
+    const result = await summarizeClaimed(video, locale, options, job.transcript)
+    if (result.stored) keep = null
+    else keep = result.keepTranscript ?? keep
+    return result
+  } finally {
+    await finishSummaryJob(video.video_id, locale, job.token, keep)
+  }
+}
+
+async function summarizeClaimed(
+  video: PendingVideo,
+  locale: Locale,
+  options: { skipTranscript?: boolean; geminiBillingError?: string } | undefined,
+  savedTranscript: string | null
 ): Promise<StoreResult> {
   // 라이브/예정 영상: 요약 시도 없이 skip. summary_attempts는 소모하지 않는다
   // (라이브 종료 후 일반 영상이 되면 다음 실행에서 정상 요약되도록).
@@ -464,15 +499,15 @@ async function summarizeAndStore(
   //  - options.skipTranscript: 이번 실행에서 이미 소진(429/402) 감지 → 남은 영상은 자막 API 스킵
   //  - video.transcript_checked: 과거에 자막 없음이 "확정"된 영상 → 자막 API 재호출 불필요
   // 둘 중 하나라도 참이면 자막 API를 건너뛰고 기존 video.description만으로 요약한다.
-  const skipTranscript = options?.skipTranscript === true || video.transcript_checked === true
-  let transcript = ''
+  const skipTranscript = savedTranscript !== null || options?.skipTranscript === true || video.transcript_checked === true
+  let transcript = savedTranscript ?? ''
   let description = ''
   // 이번 실행 소진으로 자막 API를 건너뛴 영상도 "자막 확보 실패"다(우리 쪽 사정).
   // 단 자막 없음이 이미 확정된 영상(transcript_checked)은 소진 여부와 무관하게 '설명 기반'.
-  let exhausted = video.transcript_checked !== true && options?.skipTranscript === true
+  let exhausted = savedTranscript === null && video.transcript_checked !== true && options?.skipTranscript === true
   if (skipTranscript) {
     console.log(
-      `⏭ 자막 API 스킵(${options?.skipTranscript ? '이번 실행 소진' : '자막없음 확정'}) → 설명 기반 처리: ${video.video_id}`
+      `⏭ 자막 API 스킵(${savedTranscript !== null ? '저장해 둔 자막 사용' : options?.skipTranscript ? '이번 실행 소진' : '자막없음 확정'}): ${video.video_id}`
     )
   } else {
     const tr = await getTranscript(video.video_id) // userId 없음 (공유)
@@ -521,11 +556,13 @@ async function summarizeAndStore(
   const desc = video.description?.trim() ? video.description : description
   const result = await summarizeVideo(null, video.title, transcript, desc, locale, { transcriptExhausted: exhausted })
   // Gemini 결제 오류 → 실패 횟수 미집계 보류 + 관리자 알림(24시간 1회, 내부 try-catch)
-  if (result.failReason === 'billing') {
+  // 비용 상한 도달도 같은 방식으로 보류한다(알림은 api-budget의 상한 알림이 맡는다).
+  const keepTranscript = transcript || undefined
+  if (result.failReason === 'billing' || result.failReason === 'budget') {
     const detail = result.errorInfo ?? 'Gemini 결제 오류'
     await holdForGeminiBilling(video, detail)
-    await sendAdminGeminiBillingAlert(detail)
-    return { stored: false, transcriptExhausted: exhausted, geminiBillingError: detail }
+    if (result.failReason === 'billing') await sendAdminGeminiBillingAlert(detail)
+    return { stored: false, transcriptExhausted: exhausted, geminiBillingError: detail, keepTranscript }
   }
   // 일시적 실패(429/자막 실패 등)는 가짜 성공 객체로 돌아온다. 이걸 저장하면
   // 실패 문구가 공유 풀에 영구 캐시되어 모든 사용자가 영원히 실패본을 받는다.
@@ -535,7 +572,7 @@ async function summarizeAndStore(
     const detail = result.errorInfo ?? result.summaryBasis
     console.error(`❌ 요약 실패 → 저장 생략, 재시도 대기 (${video.video_id}): ${detail}`)
     await bumpSummaryAttempts(video, cause, detail)
-    return { stored: false, transcriptExhausted: exhausted }
+    return { stored: false, transcriptExhausted: exhausted, keepTranscript }
   }
   const { error } = await supabase.from('video_summaries').upsert(
     {
@@ -553,7 +590,7 @@ async function summarizeAndStore(
   if (error) {
     console.error(`❌ video_summaries 적재 실패 (${video.video_id}): ${error.message}`)
     await bumpSummaryAttempts(video, 'temporary', `video_summaries upsert: ${error.message}`)
-    return { stored: false, transcriptExhausted: exhausted }
+    return { stored: false, transcriptExhausted: exhausted, keepTranscript }
   }
   // 요약 성공 → 이전 실패/대기 사유 정리 (fail_reason/fail_detail = null)
   if (video.fail_reason || (video.summary_attempts ?? 0) > 0) {
@@ -703,11 +740,21 @@ export async function summarizeNow(videoIds: string[], locale: Locale = 'ko'): P
   let done = 0
   // 결제 오류 감지 후 남은 배치는 Gemini 호출 없이 보류 (summarizePendingVideos와 같은 이번 실행 한정 플래그)
   let geminiBillingError: string | undefined
+  const busy: string[] = []
   await processInBatches(targets, SUMMARY_CONCURRENCY, async (video) => {
     const r = await summarizeAndStore(video, locale, { geminiBillingError })
     if (r.stored) done++
+    if (r.busy) busy.push(video.video_id)
     if (r.geminiBillingError) geminiBillingError = r.geminiBillingError
   })
+  // 다른 작업이 요약 중이던 영상은 잠깐 기다렸다가 그 결과를 쓴다(같은 채널 회원들의 발송이 겹칠 때).
+  let waiting = busy
+  for (let i = 0; waiting.length && i < BUSY_WAIT_TRIES; i++) {
+    await new Promise(resolve => setTimeout(resolve, BUSY_WAIT_MS))
+    const ready = await getSummariesFromPool(waiting, locale)
+    done += ready.size
+    waiting = waiting.filter(id => !ready.has(id))
+  }
   return done
 }
 
@@ -729,6 +776,7 @@ export async function collectChannelsNow(
   let processed = 0
   let collected = 0
   let timedOut = false
+  const meter = new YoutubeMeter()
 
   await processInBatches(channels, 5, async (channel) => {
     if (deadlineTs && Date.now() > deadlineTs) {
@@ -736,12 +784,13 @@ export async function collectChannelsNow(
       return
     }
     try {
-      collected += await collectChannelVideos(channel)
+      collected += await collectChannelVideos(channel, meter)
     } catch (e) {
       console.error(`❌ [collectChannelsNow] 채널 수집 실패 (${channel.channelId}):`, e)
     }
     processed++
   })
+  await meter.finish()
 
   if (timedOut) {
     console.log(`⏱ [collectChannelsNow] 시간 budget 도달 → 채널 ${channels.length - processed}개 스킵`)
@@ -764,6 +813,8 @@ export async function runCollection(): Promise<{
   let collected = 0
   let processed = 0
   let timedOut = false
+  // 정기 수집은 상한의 95%까지만 쓴다 — 회원의 채널 추가·조회 몫을 남긴다.
+  const meter = new YoutubeMeter(0.95)
   for (const channel of channels) {
     // 60초 budget 보호: 일정 시각 넘으면 나머지 채널은 다음 주기로 이월
     if (Date.now() - t0 > COLLECT_CUTOFF_MS) {
@@ -772,12 +823,13 @@ export async function runCollection(): Promise<{
       break
     }
     try {
-      collected += await collectChannelVideos(channel)
+      collected += await collectChannelVideos(channel, meter)
     } catch (e) {
       console.error(`❌ 채널 수집 실패 (${channel.channelId}):`, e)
     }
     processed++
   }
+  await meter.finish()
 
   // 남은 시간 안에서만 요약 (배치가 ~30s까지 갈 수 있어 시작 컷오프를 보수적으로)
   const summarized = await summarizePendingVideos(t0 + SUMMARY_START_CUTOFF_MS)

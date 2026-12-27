@@ -1,4 +1,5 @@
 import { logApiUsage, SYSTEM_USER_ID } from '@/lib/api-usage'
+import { geminiCost, reserveApiBudget, settleApiBudget } from '@/lib/api-budget'
 import { stripTimeMarkers } from '@/lib/summary-format'
 import { DESCRIPTION_SUMMARY_BASIS, SUMMARY_BASIS_TRANSCRIPT_FAILED } from '@/lib/summary-basis'
 import type { Locale } from './i18n/translations'
@@ -13,6 +14,7 @@ const TRANSCRIPTAPI_TIMEOUT_MS = 15000
 const SUPADATA_TIMEOUT_MS = 15000
 const YOUTUBE_HTML_TIMEOUT_MS = 8000
 const GEMINI_TIMEOUT_MS = 30000
+const GEMINI_MAX_OUTPUT_TOKENS = 2000
 
 function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs: number) {
   return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
@@ -30,7 +32,8 @@ export type SummaryResult = {
   errorInfo?: string
   attempts?: number
   // 실패 사유 코드 (no_source: 자막·설명 없음 → Gemini 미호출 / billing: Gemini 결제 오류(선불 잔액 소진 등)
-  // → 우리 쪽 사정이므로 실패 횟수에 넣지 않고 보류. 그 외 실패는 temporary로 간주)
+  // / budget: 우리가 정한 Gemini 비용 상한 도달
+  // → 둘 다 우리 쪽 사정이므로 실패 횟수에 넣지 않고 보류. 그 외 실패는 temporary로 간주)
   failReason?: string
   failDetail?: string // 관리자 디버그용 세부 사유 (발송 경로에서 채워 전달)
 }
@@ -298,6 +301,12 @@ async function callGeminiModel(
   const base = (process.env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com').replace(/\/+$/, '')
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    // 호출마다 최대 비용을 먼저 선점하고, 응답의 실제 토큰 수로 맞춘다.
+    // 한국어는 글자 수가 토큰 수보다 많으므로 글자 수를 입력 토큰의 상한으로 쓴다.
+    const budget = await reserveApiBudget('gemini', geminiCost(model, prompt.length, GEMINI_MAX_OUTPUT_TOKENS))
+    if (!budget) {
+      return { kind: 'done', result: { ...failureResult(model, 'Gemini 비용 상한 도달', attempt), failReason: 'budget' } }
+    }
     try {
       const callStart = Date.now()
       const res = await fetchWithTimeout(
@@ -308,12 +317,15 @@ async function callGeminiModel(
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
             // responseMimeType로 유효한 JSON만 반환하도록 강제 (따옴표 없는 값 등 깨진 JSON 방지)
-            generationConfig: { temperature: 0.3, maxOutputTokens: 2000, responseMimeType: 'application/json' },
+            generationConfig: { temperature: 0.3, maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS, responseMimeType: 'application/json' },
           }),
         },
         GEMINI_TIMEOUT_MS
       )
       console.log(`⏱ [gemini fetch] ${Date.now() - callStart}ms (model=${model}, status=${res.status}, attempt=${attempt})`)
+
+      // 오류 응답은 과금되지 않는다. 시간 초과는 과금 여부를 알 수 없어 선점한 비용을 그대로 둔다.
+      if (!res.ok) await settleApiBudget(budget, 0)
 
       // 결제 오류는 재시도·폴백해도 같은 결과 → 즉시 종료 (503/429 재시도보다 먼저 판정)
       if (!res.ok && res.status !== 503) {
@@ -363,8 +375,21 @@ async function callGeminiModel(
       }
       if (data.error) {
         console.log('❌ Gemini API 에러:', JSON.stringify(data.error))
+        if (res.ok) await settleApiBudget(budget, 0)
         throw new Error(data.error.message)
       }
+
+      // 답이 비었거나 깨졌어도 토큰은 과금된다 → 내용을 보기 전에 기록한다. 생각(thinking) 토큰도 출력 요금이다.
+      const usage = data.usageMetadata
+      const inputTokens = usage?.promptTokenCount ?? 0
+      const outputTokens = (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0)
+      if (usage) await settleApiBudget(budget, geminiCost(model, inputTokens, outputTokens))
+      // fire-and-forget: 사용량 기록 실패가 핵심 경로를 막지 않도록
+      // userId가 없으면(공유 수집 등) 시스템 계정으로 귀속해 항상 기록
+      logApiUsage(userId ?? SYSTEM_USER_ID, 'gemini', inputTokens, outputTokens).catch(e =>
+        console.error('[gemini] logApiUsage 실패:', e)
+      )
+
       const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? ''
       console.log('🔍 Gemini 원본 응답 길이:', text.length)
       console.log('🔍 Gemini 원본 응답 끝부분:', text.slice(-100))
@@ -374,15 +399,6 @@ async function callGeminiModel(
       }
       const clean = text.replace(/```json|```/g, '').trim()
       console.log('📝 Gemini 정리 후 응답 일부:', clean.slice(0, 200))
-
-      const usage = data.usageMetadata ?? {}
-      const inputTokens = usage.promptTokenCount ?? 0
-      const outputTokens = usage.candidatesTokenCount ?? 0
-      // fire-and-forget: 사용량 기록 실패가 핵심 경로를 막지 않도록
-      // userId가 없으면(공유 수집 등) 시스템 계정으로 귀속해 항상 기록
-      logApiUsage(userId ?? SYSTEM_USER_ID, 'gemini', inputTokens, outputTokens).catch(e =>
-        console.error('[gemini] logApiUsage 실패:', e)
-      )
 
       // JSON 파싱 시도
       let parsed
@@ -473,7 +489,10 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
   // 1차: TranscriptAPI (자막 있는 영상은 싸게 — 성공 요청당 과금). 키가 없으면 통째로 건너뛰고
   // 기존 Supadata 흐름으로 진행(현행 동작 보존). Cloudflare 호환: env는 함수 내부에서 읽는다.
   const transcriptApiKey = process.env.TRANSCRIPTAPI_KEY
-  if (transcriptApiKey) {
+  // 우리가 정한 호출 상한에 닿으면 크레딧 소진과 똑같이 다룬다(확정 아님 → 보류 후 재시도).
+  const taBudget = transcriptApiKey ? await reserveApiBudget('transcriptapi') : null
+  if (transcriptApiKey && !taBudget) transcriptExhausted = true
+  if (transcriptApiKey && taBudget) {
     const taStart = Date.now()
     try {
       // 세그먼트 배열(transcript)을 받아 시간 앵커([m:ss])와 함께 join → timeline 실측화에 사용.
@@ -498,6 +517,7 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
           }
           return t
         }).filter(Boolean).join(' ').trim()
+        if (!text) await settleApiBudget(taBudget, 0)
         if (text) {
           transcript = text
           // 성공 요청당 과금 → 성공 시에만 기록. userId 없으면 시스템 계정 귀속.
@@ -507,10 +527,12 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
           console.log(`❌ TranscriptAPI 자막 비어있음: ${videoId} (${Date.now() - taStart}ms) → Supadata 폴백`)
         }
       } else if (isExhaustedStatus(res.status)) {
+        await settleApiBudget(taBudget, 0)
         // 크레딧 소진(429/402) → "확정 아님". Supadata(Whisper)로 폴백은 시도.
         transcriptExhausted = true
         console.log(`⛔ TranscriptAPI 크레딧 소진(status=${res.status}): ${videoId} → Supadata 폴백`)
       } else {
+        await settleApiBudget(taBudget, 0)
         // 자막없음(404 등) → 과금 없음. 단 자막 없음 "확정"은 Whisper까지 본 Supadata에서 판정.
         console.log(`❌ TranscriptAPI 자막 없음: ${videoId} (status=${res.status}, ${Date.now() - taStart}ms) → Supadata 폴백`)
       }
@@ -522,7 +544,9 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
 
   // 2차 (TranscriptAPI 실패/자막없음 시에만): Supadata API로 자막 추출 (Whisper 폴백, timeout 적용)
   const supadataStart = Date.now()
-  if (!transcript) try {
+  const sdBudget = transcript ? null : await reserveApiBudget('supadata')
+  if (!transcript && !sdBudget) transcriptExhausted = true
+  if (sdBudget) try {
     // lang 없이 1회만 호출 (기본 언어 자막 사용). 실패(206 등)해도 1크레딧이 차감되므로
     // 과거의 ko→기본언어 2단계 호출(자막 없는 영상마다 2크레딧 소모)을 제거.
     const res = await fetchWithTimeout(
@@ -535,7 +559,7 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
       const data = await res.json()
       transcript = data.content ?? ''
       // 성공(res.ok) 시에만 기록 — 실소비되는 크레딧(성공분)과 카운트를 일치시킨다.
-      // 실패(429 등)는 성공/실소비가 아니므로 제외. userId 없으면 시스템 계정 귀속.
+      // 실패해도 차감되는 크레딧은 비용 상한 집계(api-budget)에만 넣는다. userId 없으면 시스템 계정 귀속.
       logApiUsage(userId ?? SYSTEM_USER_ID, 'supadata').catch(e => console.error('[supadata] logApiUsage 실패:', e))
       if (transcript) {
         console.log(`✅ Supadata 자막 추출 성공: ${videoId} (${Date.now() - supadataStart}ms)`)
@@ -547,6 +571,7 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
     } else if (isExhaustedStatus(res.status)) {
       // 크레딧 소진(429/402) → "확정 아님"(충전/유료 전환 후 자막 가능). transcript_checked 세우지 않는다.
       transcriptExhausted = true
+      await settleApiBudget(sdBudget, 0)
       console.log(`⛔ Supadata 크레딧 소진(status=${res.status}): ${videoId} (${Date.now() - supadataStart}ms)`)
     } else if (res.status >= 400 && res.status < 500) {
       // 콘텐츠 없음 확정(404 등, 4xx) → 자막 없음 확정.
@@ -563,7 +588,8 @@ export async function getTranscript(videoId: string, userId?: string): Promise<{
 
   // 영상 설명 추출 — 1차: 공식 YouTube Data API (HTML 스크래핑은 차단/동의페이지로 100% 실패 중)
   const descStart = Date.now()
-  try {
+  if (await reserveApiBudget('youtube')) try {
+    logApiUsage(userId ?? SYSTEM_USER_ID, 'youtube').catch(e => console.error('[youtube] logApiUsage 실패:', e))
     const res = await fetchWithTimeout(
       `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoId}&key=${YOUTUBE_API_KEY}`,
       {},

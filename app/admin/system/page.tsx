@@ -50,6 +50,7 @@ const SUMMARIZE_ONE_ERROR: Record<string, string> = {
   bad_url: '유튜브 주소를 인식하지 못했습니다.',
   no_video: '영상 정보를 가져오지 못했습니다.',
   no_transcript: '자막을 가져오지 못했습니다.',
+  budget_reached: 'Gemini 비용 상한에 도달해 요약하지 않았습니다.',
 }
 const SUMMARIZE_ONE_ERROR_FALLBACK = '요약에 실패했습니다.'
 

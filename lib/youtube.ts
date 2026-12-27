@@ -1,5 +1,6 @@
 import { after } from 'next/server'
 import { logApiUsage, SYSTEM_USER_ID } from './api-usage'
+import { reserveApiBudget } from './api-budget'
 
 // 발송/풀에서 공통으로 쓰는 영상 표현 (mailer 등에서 import)
 export type VideoItem = {
@@ -20,6 +21,7 @@ export type YoutubeCallOpts = { deferLog?: boolean }
 async function youtubeApiGet(path: string, userId?: string, opts?: YoutubeCallOpts): Promise<any | null> {
   const key = process.env.YOUTUBE_API_KEY
   if (!key) return null
+  if (!(await reserveApiBudget('youtube'))) return null // 하루 할당량 상한 도달
   try {
     const res = await fetch(`https://www.googleapis.com/youtube/v3/${path}&key=${key}`)
     const uid = userId ?? SYSTEM_USER_ID

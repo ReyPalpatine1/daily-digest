@@ -7,6 +7,7 @@ import { sendAdminBillingIssueEmail, sendAdminBulkErrorEmail, sendAdminFeedbackE
 import { sendTelegramMessage } from './telegram'
 import { logErrorEvent } from './error-log'
 import { claimEmailVolumeAlerts } from './email-quota'
+import { claimApiBudgetAlerts, type ApiBudgetAlert } from './api-budget'
 import { nowUtc } from './time'
 
 // Cloudflare Workers 호환: process.env는 요청 처리 시점에 채워지므로 lazy 생성.
@@ -449,6 +450,56 @@ export async function sendAdminGeminiBillingAlert(detail: string): Promise<void>
   }
 }
 
+// 운영 상태 알림 1건을 설정된 채널(이메일/텔레그램)로 보낸다. 중복 방지는 호출부가 맡는다.
+async function sendServiceIssue(alertSettings: AdminAlertSettings, headline: string, lines: string[], icon = '🔴'): Promise<void> {
+  if (alertSettings.notify_email) {
+    try {
+      await sendAdminServiceIssueEmail(headline, lines)
+    } catch (e) {
+      console.error(`[admin-alert] 이메일 알림 실패 (${headline}):`, e)
+    }
+  }
+  if (alertSettings.notify_telegram) {
+    try {
+      const chatId = await findAdminTelegramChatId()
+      if (chatId) await sendTelegramMessage(chatId, [`${icon} ${headline}`, ...lines].map(escapeTg).join('\n'))
+    } catch (e) {
+      console.error(`[admin-alert] 텔레그램 알림 실패 (${headline}):`, e)
+    }
+  }
+}
+
+const BUDGET_LABELS: Record<ApiBudgetAlert['service'], { name: string; effect: string; setting: string }> = {
+  gemini: { name: 'Gemini 비용', effect: '새 요약 만들기', setting: 'GEMINI_{}_BUDGET_USD' },
+  transcriptapi: { name: 'TranscriptAPI 자막', effect: 'TranscriptAPI 호출(Supadata로 대신 시도)', setting: 'TRANSCRIPTAPI_{}_LIMIT' },
+  supadata: { name: 'Supadata 자막', effect: 'Supadata 호출', setting: 'SUPADATA_{}_LIMIT' },
+  youtube: { name: 'YouTube 할당량', effect: '새 영상 수집', setting: 'YOUTUBE_{}_LIMIT' },
+}
+
+// 외부 API 사용량이 상한의 50%·80%·100%에 닿았음을 알린다 — 기간·단계마다 한 번.
+// /api/cron(15분마다)에서 호출한다. 어떤 실패도 throw하지 않는다.
+export async function sendAdminApiBudgetAlerts(): Promise<void> {
+  try {
+    const alerts = await claimApiBudgetAlerts()
+    if (!alerts.length) return
+    const alertSettings = await getAdminAlertSettings()
+    for (const a of alerts) {
+      const label = BUDGET_LABELS[a.service]
+      const amount = (n: number) => (a.service === 'gemini' ? `$${(n / 1_000_000).toFixed(2)}` : `${n.toLocaleString()}회`)
+      const span = a.monthly ? '월간' : '하루'
+      const headline = a.level === 100 ? `${label.name}이 ${span} 상한에 도달했습니다` : `${label.name}이 ${span} 상한의 ${a.level}%를 넘었습니다`
+      const lines = [`${a.period} 사용 ${amount(a.used)} / 상한 ${amount(a.limit)}${a.blocked ? `, 상한 때문에 하지 않은 호출 ${a.blocked}건` : ''}`]
+      if (a.level === 100) {
+        lines.push(`멈춘 작업: ${label.effect}. 이미 만든 요약의 조회와 발송은 계속됩니다. ${a.monthly ? '다음 달' : '다음 날'} 자동으로 다시 시작합니다.`)
+        lines.push(`상한을 바꾸려면 Cloudflare 변수 ${label.setting.replace('{}', a.monthly ? 'MONTHLY' : 'DAILY')} 값을 고쳐 주세요.`)
+      }
+      await sendServiceIssue(alertSettings, headline, lines, a.level === 100 ? '🔴' : '🟡')
+    }
+  } catch (e) {
+    console.error('[admin-alert] API 사용량 알림 처리 예외:', e)
+  }
+}
+
 // 하루 메일 발송량이 상한의 80%·100%에 닿았음을 관리자에게 알린다 — 단계마다 하루 한 번.
 // /api/cron(15분마다)에서 호출한다. 어떤 실패도 throw하지 않는다.
 export async function sendAdminEmailVolumeAlerts(): Promise<void> {
@@ -469,21 +520,7 @@ export async function sendAdminEmailVolumeAlerts(): Promise<void> {
           : '인증·환영·미리보기 메일은 이미 멈췄습니다. 정기 요약 메일은 상한까지 계속 발송합니다.',
         '회원이 늘어난 것이라면 Cloudflare 변수 EMAIL_DAILY_LIMIT 값을 올려 주세요.',
       ]
-      if (alertSettings.notify_email) {
-        try {
-          await sendAdminServiceIssueEmail(headline, lines)
-        } catch (e) {
-          console.error('[admin-alert] 발송량 이메일 알림 실패:', e)
-        }
-      }
-      if (alertSettings.notify_telegram) {
-        try {
-          const chatId = await findAdminTelegramChatId()
-          if (chatId) await sendTelegramMessage(chatId, [`🔴 ${headline}`, ...lines].map(escapeTg).join('\n'))
-        } catch (e) {
-          console.error('[admin-alert] 발송량 텔레그램 알림 실패:', e)
-        }
-      }
+      await sendServiceIssue(alertSettings, headline, lines)
     }
   } catch (e) {
     console.error('[admin-alert] 발송량 알림 처리 예외:', e)

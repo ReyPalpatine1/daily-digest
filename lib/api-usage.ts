@@ -46,11 +46,17 @@ export async function logApiUsage(
   userId: string,
   service: ApiService,
   inputTokens: number = 0,
-  outputTokens: number = 0
+  outputTokens: number = 0,
+  calls: number = 1
 ): Promise<void> {
   const date = todayKstDate()
   try {
-    const { error } = await supabaseAdmin.rpc('increment_api_usage', {
+    const { error } = calls > 1 ? await supabaseAdmin.rpc('add_api_calls', {
+      p_user_id: userId,
+      p_service: service,
+      p_date: date,
+      p_calls: calls,
+    }) : await supabaseAdmin.rpc('increment_api_usage', {
       p_user_id: userId,
       p_service: service,
       p_date: date,
