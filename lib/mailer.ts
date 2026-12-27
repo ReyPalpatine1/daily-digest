@@ -31,8 +31,9 @@ const CF_ACCOUNT_ID = 'd0c818cc564e1942b7bd8f65c6c53fcb'
 // headers: 사용자 정의 메일 헤더(Cloudflare Email Service의 허용 목록 헤더만 — List-Unsubscribe 등).
 //   허용되지 않은 헤더가 있으면 Cloudflare가 요청 전체를 거부하므로 함부로 추가하지 말 것.
 // kind: 하루 발송량 집계와 상한 판정에 쓰는 메일 종류(lib/email-quota.ts). 상한이면 EmailDailyLimitError를 던진다.
-async function sendViaCloudflare(kind: EmailKind, opts: { from: string; to: string; subject: string; html: string; text?: string; headers?: Record<string, string> }): Promise<void> {
-  const day = await reserveEmailSend(kind)
+//   null이면 집계하지 않는다 — DB가 끊긴 상태에서 보내는 장애 알림용(집계가 DB에 있어 응답을 기다리게 된다).
+async function sendViaCloudflare(kind: EmailKind | null, opts: { from: string; to: string; subject: string; html: string; text?: string; headers?: Record<string, string> }): Promise<void> {
+  const day = kind ? await reserveEmailSend(kind) : null
   const token = process.env.CF_EMAIL_TOKEN
   const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/email/sending/send`, {
     method: 'POST',
@@ -44,7 +45,7 @@ async function sendViaCloudflare(kind: EmailKind, opts: { from: string; to: stri
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    await releaseEmailSend(day, kind)
+    if (kind) await releaseEmailSend(day, kind)
     throw new Error(`Cloudflare email send failed: ${res.status} ${body.slice(0, 300)}`)
   }
 }
@@ -641,12 +642,13 @@ export async function sendAdminBillingIssueEmail(
 // 사용자 결제(토스) 이상 알림과 섞이지 않게 제목·발신명을 분리한다.
 export async function sendAdminServiceIssueEmail(
   headline: string,
-  lines: string[]
-): Promise<void> {
+  lines: string[],
+  opts: { countVolume: boolean } = { countVolume: true }
+): Promise<number> {
   const recipients = resolveAdminRecipients()
   if (recipients.length === 0) {
     console.log('⚠️ ADMIN_EMAILS/ADMIN_EMAIL 미설정 — 서비스 장애 알림 메일 발송 건너뜀')
-    return
+    return 0
   }
 
   const escapeHtml = (s: string) =>
@@ -668,13 +670,16 @@ export async function sendAdminServiceIssueEmail(
   }
 
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
+  let sent = 0
   for (const to of recipients) {
     try {
-      await sendViaCloudflare('admin_alert', { ...mail, to })
+      await sendViaCloudflare(opts.countVolume ? 'admin_alert' : null, { ...mail, to })
+      sent++
     } catch (e) {
       console.error(`관리자 서비스 장애 알림 메일 발송 실패 (${to}):`, e)
     }
   }
+  return sent
 }
 
 // 관리자 신규 오류 집계 알림 — 운영자(관리자)에게만 발송되므로 한국어 고정
