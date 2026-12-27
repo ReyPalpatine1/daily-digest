@@ -23,6 +23,9 @@ $PSQL -d postgres -X -q -v VERBOSITY=sqlstate -c "CREATE DATABASE $DB TEMPLATE t
 # 오류 원문에는 회원 정보가 섞일 수 있어 SQLSTATE와 줄 번호만 받는다
 $PSQL -d "$DB" -X -q -v ON_ERROR_STOP=0 -v VERBOSITY=sqlstate -f - < "$W/d.sql" >/dev/null 2> "$W/err.txt" || true
 
+# 새 pg_dump가 넣는 \restrict·\unrestrict는 psql 안전장치 표시일 뿐이라, 이를 모르는 이전 psql의 안내는 뺀다
+RS=$(grep -cE 'invalid command \\(un)?restrict$' "$W/err.txt" || true); [ "$RS" = 0 ] || echo "  참고: psql 안전장치 표시(\restrict) ${RS}줄은 건너뜀"
+sed -i -E '/invalid command \\(un)?restrict$/d' "$W/err.txt"
 grep -oE '^(psql:)?<stdin>:[0-9]+: (ERROR|FATAL):  [0-9A-Z]{5}|^(ERROR|FATAL):  [0-9A-Z]{5}' "$W/err.txt" > "$W/e2.txt" || true
 E=$(grep -c . "$W/e2.txt" || true); OTHER=$(( $(grep -cE 'ERROR|FATAL|invalid command' "$W/err.txt" || true) - E ))
 if [ "$E" = 0 ] && [ "$OTHER" = 0 ]; then ok "복원 오류 없음"; else
