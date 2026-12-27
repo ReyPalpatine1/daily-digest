@@ -9,5 +9,5 @@ WHERE p.pronamespace = 'public'::regnamespace
        'apply_paid_plan', 'claim_auto_payment', 'claim_onetime_payment', 'settle_payment',
        'request_email_change', 'confirm_email_change', 'reserve_email_send', 'release_email_send', 'consume_rate_limit',
        'reserve_api_budget', 'settle_api_budget', 'add_api_calls', 'claim_summary_job', 'finish_summary_job',
-       'bump_security_counters', 'claim_security_alert', 'add_channel'))
+       'bump_security_counters', 'claim_security_alert', 'add_channel', 'delete_old_login_logs'))
 ORDER BY 1;
