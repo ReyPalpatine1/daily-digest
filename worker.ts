@@ -36,13 +36,21 @@ export default {
   },
 
   // Cron Triggers 진입점. 기존 GitHub Actions와 동일:
-  // 1) /api/collect(공유 풀 수집) 완료 대기 → 2) /api/cron(정각 발송).
+  // 0) /api/db-health(DB 연결 확인) → 1) /api/collect(공유 풀 수집) 완료 대기 → 2) /api/cron(정각 발송).
   // 각 호출은 try/catch로 격리해 하나 실패해도 다른 하나는 진행.
   async scheduled(_event: unknown, env: CloudflareEnv, _ctx: unknown): Promise<void> {
     const headers = {
       Authorization: `Bearer ${env.CRON_SECRET}`,
       "Content-Type": "application/json",
     };
+
+    // 0) DB 연결 확인과 장애 알림. 결과와 무관하게 아래 작업은 그대로 진행한다.
+    try {
+      const res = await fetch(`${BASE_URL}/api/db-health`, { headers });
+      console.log(`[scheduled] /api/db-health status=${res.status}`);
+    } catch (e) {
+      console.error("[scheduled] /api/db-health 실패(무시):", e);
+    }
 
     // 1) 공유 풀 수집 (발송보다 먼저 — 폴백 효과). 실패해도 무시하고 발송 진행.
     try {
