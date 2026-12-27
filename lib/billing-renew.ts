@@ -5,12 +5,19 @@
 //   runTrialNotifications는 trialing/onetime만 본다. 즉 자동 갱신(active) 사용자는
 //   만료돼도 아무 일도 일어나지 않는 구멍이 있었다. 이 함수가 그 구멍을 메운다.
 //
-// 15분마다 도는 cron에서 중복 결제가 나지 않도록 두 겹으로 막는다.
+// 15분마다 도는 cron에서 중복 결제가 나지 않도록 세 겹으로 막는다.
 //   1) 성공하면 plan_expires_at이 30일 뒤로 밀려 대상 쿼리에서 빠진다.
 //   2) 실패하면 대상에 남으므로, renew_failed_at으로 "마지막 시도 후 24시간" 재시도 간격을 둔다.
+//   3) 청구 직전에 DB가 회원당 1건·청구 주기당 1건만 선점시킨다(claim_auto_payment). 실행이 겹쳐도 한 번만 청구된다.
+//
+// 승인 결과를 모르는 결제(unknown)는 실패로 세지 않는다. resolveUnsettledPayments가 매 주기 토스에 다시 조회해
+// 확정하며, 확정될 때까지 그 회원에게는 새로 청구하지 않는다.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { nowUtc } from './time'
-import { chargeWithBillingKey } from './billing-charge'
+import { chargeWithBillingKey, retryRenewalApproval } from './billing-charge'
+import {
+  alertUnresolved, markFailed, resolvePayment, UNSETTLED_COLUMNS, type UnsettledPayment,
+} from './billing-settle'
 import { syncUserPlan } from './plan-sync'
 import { PERIOD_DAYS } from './billing'
 import { sendAdminBillingAlert } from './admin-alert'
@@ -45,6 +52,16 @@ const MAX_FAIL_COUNT = 3
 // 결제-플랜 대조(reconcile) 조회 범위. 한 주기(30일)에 여유를 둔 값이다.
 const RECONCILE_WINDOW_DAYS = 35
 
+// 승인 요청이 아직 처리 중일 수 있는 시간(토스 최대 60초)을 넘긴 결제만 재조회한다.
+const UNSETTLED_MIN_AGE_MS = 3 * 60 * 1000
+// 토스에 주문이 없다는 답을 "승인 요청이 닿지 않았다"로 받아들이기까지의 여유.
+const NOT_FOUND_GRACE_MS = 5 * 60 * 1000
+// 이만큼 지나도 확정되지 않으면 관리자에게 알린다.
+const UNSETTLED_ALERT_MS = HOUR_MS
+// 한 번에 확인할 건수와 시간 상한 — 토스 장애가 뒤이은 다이제스트 발송을 늦추지 않게 한다.
+const UNSETTLED_BATCH = 50
+const UNSETTLED_BUDGET_MS = 30 * 1000
+
 // 발송 로케일·수신 주소. 다이제스트와 같은 규칙으로 settings.email을 우선한다.
 async function resolveRecipient(
   userId: string,
@@ -75,6 +92,9 @@ type RenewTarget = {
 export async function runRenewals(): Promise<void> {
   try {
     const now = nowUtc()
+
+    // 새로 청구하기 전에 지난 결제의 결과부터 확정한다.
+    await resolveUnsettledPayments(now)
 
     const { data: targets, error } = await supabase
       .from('profiles')
@@ -111,6 +131,81 @@ export async function runRenewals(): Promise<void> {
   }
 }
 
+// 결과가 확정되지 않은 결제를 토스에 다시 조회해 확정한다(자동 갱신·첫 결제·1개월권 공통).
+async function resolveUnsettledPayments(now: Date): Promise<void> {
+  const { data, error } = await supabase
+    .from('payments')
+    .select(UNSETTLED_COLUMNS)
+    .in('status', ['pending', 'unknown'])
+    .not('claimed_at', 'is', null)
+    .lt('claimed_at', new Date(now.getTime() - UNSETTLED_MIN_AGE_MS).toISOString())
+    .order('claimed_at', { ascending: false })
+    .limit(UNSETTLED_BATCH)
+  if (error) {
+    console.error('[billing-renew] 미확정 결제 조회 실패:', error)
+    return
+  }
+
+  const startedAt = Date.now()
+  for (const row of (data ?? []) as UnsettledPayment[]) {
+    if (Date.now() - startedAt > UNSETTLED_BUDGET_MS) {
+      console.warn('[billing-renew] 미확정 결제 확인 시간 초과 — 나머지는 다음 주기에 처리')
+      return
+    }
+    try {
+      await resolveOne(row, now)
+    } catch (e) {
+      console.error(`[billing-renew] 미확정 결제 처리 실패 order=${row.order_id}:`, e)
+    }
+  }
+}
+
+async function resolveOne(row: UnsettledPayment, now: Date): Promise<void> {
+  const ageMs = now.getTime() - Date.parse(row.claimed_at ?? '')
+  const isRenewal = row.billing_cycle !== null
+  const resolved = await resolvePayment(supabase, row, 'billing-renew')
+
+  if (resolved.state === 'done' || resolved.state === 'canceled') return
+
+  if (resolved.state === 'failed') {
+    if (resolved.changed && isRenewal) await recordRenewFailure(row.user_id, now, resolved.code)
+    return
+  }
+
+  if (resolved.state === 'not_found') {
+    if (ageMs < NOT_FOUND_GRACE_MS) return
+
+    // 승인 요청이 토스에 닿지 않았다 → 청구되지 않았다.
+    // 정기 갱신은 아직 결제할 때가 맞으면 같은 주문·같은 멱등키로 다시 요청한다.
+    // 하루가 지나도 안 되면 실패로 확정해 기존 재시도 규칙에 넘긴다.
+    if (isRenewal && ageMs < RETRY_INTERVAL_MS) {
+      const { data: profile, error } = await supabase
+        .from('profiles')
+        .select('plan_status, cancel_at_period_end, plan_expires_at')
+        .eq('id', row.user_id)
+        .maybeSingle()
+      if (error) return
+      const stillDue =
+        profile?.plan_status === 'active' && profile.cancel_at_period_end === false &&
+        Date.parse(profile.plan_expires_at ?? '') === Date.parse(row.billing_cycle ?? '')
+      if (stillDue) {
+        const result = await retryRenewalApproval(supabase, row, 'billing-renew')
+        if (!result.ok && !['payment_pending', 'plan_sync_failed', 'canceled'].includes(result.code)) {
+          await recordRenewFailure(row.user_id, now, result.code)
+        }
+        return
+      }
+    }
+    // 회원이 시작한 결제(첫 결제·1개월권)는 나중에 몰래 청구하지 않는다. 해지한 갱신도 마찬가지다.
+    const changed = await markFailed(supabase, row.order_id, 'NOT_FOUND_PAYMENT', null, 'billing-renew')
+    if (changed && isRenewal) await recordRenewFailure(row.user_id, now, 'NOT_FOUND_PAYMENT')
+    return
+  }
+
+  // waiting·lookup_failed — 그대로 두고 다음 주기에 다시 본다. 오래가면 사람이 확인한다.
+  if (ageMs > UNSETTLED_ALERT_MS) await alertUnresolved(row, resolved.code)
+}
+
 async function renewOne(target: RenewTarget, now: Date): Promise<void> {
   // 재시도 간격 — 마지막 시도로부터 24시간이 지나지 않았으면 건너뛴다.
   // 이게 없으면 실패한 사용자를 15분마다 다시 긁게 된다.
@@ -131,31 +226,18 @@ async function renewOne(target: RenewTarget, now: Date): Promise<void> {
     }
   }
 
-  // 최근 24시간 안에 pending 또는 done 결제가 있으면 다시 긁지 않는다.
+  // 최근 24시간 안에 마친 결제나 결과가 확정되지 않은 결제가 있으면 다시 긁지 않는다.
   //
-  // 'pending' — 아래 plan_sync_failed 분기는 renew_failed_at을 남기지 않는다(이미 승인된 결제를
-  //   실패로 세지 않기 위해서다). 그러면 위의 24시간 재시도 간격이 걸리지 않아 15분마다 재청구되어
-  //   이중 결제가 난다 — 그 구멍을 여기서 막는다. order_id는 매번 새로 만들어지므로
-  //   payments.order_id의 unique 제약만으로는 막히지 않는다.
+  // runRenewals는 루프 시작 전에 대상 목록을 한 번 읽고 회원별로 순회한다. 실행이 겹치면 그 사이 다른 실행이
+  // 결제를 마쳤을 수 있다. 최종 방어는 청구 직전의 DB 선점(claim_auto_payment)이고, 여기서는 미리 걸러
+  // 불필요한 요청을 줄인다. 갱신이 하루 늦는 것보다 이중 청구가 훨씬 무겁다는 기준을 따른다.
   //
-  // 'done' — 이미 승인·반영이 끝난 결제도 포함한다. "마감되지 않은 결제"만 본다는 뜻이 아니다.
-  //   runRenewals는 루프 시작 전에 대상 스냅샷을 한 번 읽고(profiles 조회) 사용자별로 순회하는데,
-  //   cron 실행이 겹치면 다른 실행이 그 사이에 결제를 마쳐 payments가 곧바로 'done'이 된다.
-  //   이때 이쪽 스냅샷은 여전히 "만료된 active"라서 pending만 보면 같은 사람을 또 긁는다.
-  //   done을 포함해도 정상 갱신은 지연되지 않는다 —
-  //     · 자동 갱신이 성공하면 만료일이 30일 뒤로 밀려 애초에 대상 쿼리에서 빠지고,
-  //     · 1개월권 결제는 plan_status가 'onetime'이 되어 역시 대상이 아니며,
-  //     · 사용자가 직접 결제하는 두 경로(/api/billing/order·charge)는 plan_status='active'를
-  //       checkPurchaseBlock이 막으므로(lib/purchase-guard.ts) 갱신 대상이 done을 새로 만들 일이 없다.
-  //   즉 대상이 24시간 내 done을 갖는 상황 자체가 사실상 겹친 실행뿐이고, 그때는 막는 것이 맞다.
-  //   갱신이 하루 늦는 것보다 이중 청구가 훨씬 무겁다는 기준을 여기서도 따른다.
-  //
-  // 승인 실패('failed')는 대상이 아니므로 기존 24시간 재시도 흐름도 그대로다.
+  // 승인 실패('failed')는 대상이 아니므로 24시간 재시도 흐름은 그대로다.
   const { data: unsettled, error: unsettledError } = await supabase
     .from('payments')
     .select('order_id, status')
     .eq('user_id', target.id)
-    .in('status', ['pending', 'done'])
+    .in('status', ['pending', 'unknown', 'done'])
     .gte('created_at', new Date(now.getTime() - RETRY_INTERVAL_MS).toISOString())
     .limit(1)
 
@@ -173,35 +255,41 @@ async function renewOne(target: RenewTarget, now: Date): Promise<void> {
   }
 
   const orderId = `renew_${target.id.slice(0, 8)}_${Date.now()}`
-  const result = await chargeWithBillingKey(supabase, target.id, orderId, 'billing-renew')
+  const result = await chargeWithBillingKey(supabase, target.id, orderId, 'renew', 'billing-renew')
 
-  // 성공 — applyPaidPlan이 만료일을 30일 뒤로 밀고 실패 상태도 이미 초기화했다.
-  // 여기서 다시 한 번 명시적으로 지워 둔다(플랜 반영과 실패 상태 정리를 분리해 읽히게).
+  // 성공 — 결제 확정(settle_payment)이 만료일을 30일 뒤로 밀고 실패 상태도 이미 초기화했다.
   if (result.ok) {
-    const { error } = await supabase
-      .from('profiles')
-      .update({
-        renew_fail_count: 0,
-        renew_failed_at: null,
-        renew_notified_at: null,
-        sub_ended_notified_at: null,
-      })
-      .eq('id', target.id)
-    if (error) console.error(`[billing-renew] 성공 상태 기록 실패 user=${target.id}:`, error)
     console.log(`[billing-renew] 갱신 성공: ${target.id} → ${result.planExpiresAt}`)
     return
   }
 
-  // ★ 승인은 났는데 플랜 반영(applyPaidPlan)만 실패한 경우 — 이건 "결제 실패"가 아니다.
-  //   카드 결제 실패와 똑같이 다루면 두 가지가 동시에 잘못된다.
-  //     · renew_fail_count가 올라가 승인된 결제가 실패로 집계되고, 3회면 무료로 강등된다.
-  //     · renew_failed_at으로 재시도 대상이 되어, 이미 낸 돈에 24시간 뒤 또 청구된다.
-  //   그래서 둘 다 기록하지 않고 관리자에게 알린 뒤 이 사용자만 건너뛴다.
-  //   payments는 'pending'에 멈춰 있어 위의 재청구 보류 가드가 다음 주기부터 막아 준다.
+  // 청구하지 않았거나 결과를 아직 모르는 경우 — "결제 실패"가 아니므로 횟수를 세지 않는다.
+  if (['payment_pending', 'in_progress', 'not_due', 'not_allowed', 'cycle_paid', 'canceled'].includes(result.code)) {
+    console.log(`[billing-renew] 갱신 보류: user=${target.id} order=${orderId} code=${result.code}`)
+    return
+  }
+
+  // DB 문제로 청구를 시작하지 못했다. 회원 잘못이 아니므로 실패로 세지 않고(3회면 강등된다) 알린다.
+  if (result.code === 'record_failed') {
+    await sendAdminBillingAlert({
+      reason: 'claim_failed',
+      userId: target.id,
+      // 주문이 만들어지지 않았으므로 청구 주기로 묶는다 — 같은 주기에 한 번만 알린다.
+      orderId: `renew_${target.id.slice(0, 8)}_${Date.parse(target.plan_expires_at)}`,
+      headline: '정기 갱신 결제를 시작하지 못했습니다',
+      lines: [
+        `user_id: ${target.id}`,
+        '결제 기록을 DB에 남기지 못해 청구하지 않았습니다. 15분마다 다시 시도합니다.',
+        'sql/payment_integrity.sql 적용 여부와 DB 상태를 확인해 주세요.',
+      ],
+    })
+    return
+  }
+
+  // ★ 승인은 났는데 DB 반영만 실패한 경우 — 이것도 "결제 실패"가 아니다.
+  //   결제는 unknown으로 남고, 다음 주기에 resolveUnsettledPayments가 다시 반영한다.
   if (result.code === 'plan_sync_failed') {
-    console.error(
-      `[billing-renew] 승인됐으나 플랜 반영 실패(수동 확인 필요): user=${target.id} order=${orderId}`
-    )
+    console.error(`[billing-renew] 승인됐으나 플랜 반영 실패: user=${target.id} order=${orderId}`)
     await sendAdminBillingAlert({
       reason: 'plan_sync_failed',
       userId: target.id,
@@ -210,25 +298,51 @@ async function renewOne(target: RenewTarget, now: Date): Promise<void> {
       lines: [
         `user_id: ${target.id}`,
         `order_id: ${orderId}`,
-        '정기 갱신 결제가 토스에서 승인된 뒤 applyPaidPlan이 실패했습니다.',
-        'payments는 pending으로 남아 있고, 이중 청구를 막기 위해 실패 횟수·재시도 시각은 기록하지 않았습니다.',
-        '토스 결제 내역과 profiles의 플랜을 대조해 수동으로 맞춰 주세요.',
+        '정기 갱신 결제가 토스에서 승인된 뒤 DB 반영이 실패했습니다.',
+        '15분마다 자동으로 다시 반영합니다. 그동안 이 회원에게 새로 청구하지 않습니다.',
+        '한 시간 넘게 확정되지 않으면 알림이 한 번 더 갑니다.',
       ],
     })
     return
   }
 
-  // 실패 — 카운트를 올리고 시도 시각을 남긴다. 플랜은 아직 내리지 않는다.
-  const failCount = (target.renew_fail_count ?? 0) + 1
-  const { error: failError } = await supabase
+  await applyRenewFailure(target, now, result.code)
+}
+
+// 재조회로 뒤늦게 확정된 갱신 실패를 기존 실패 처리에 넘긴다.
+async function recordRenewFailure(userId: string, now: Date, code: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, email, plan_expires_at, renew_fail_count, renew_failed_at, renew_notified_at')
+    .eq('id', userId)
+    .eq('plan_status', 'active')
+    .eq('cancel_at_period_end', false) // 그사이 해지했으면 세지 않는다
+    .maybeSingle()
+  if (error) {
+    console.error(`[billing-renew] 실패 처리 대상 조회 실패 user=${userId}:`, error)
+    return
+  }
+  if (data) await applyRenewFailure(data as RenewTarget, now, code)
+}
+
+// 갱신 실패 1회 처리 — 횟수·시도 시각 기록, 첫 실패 안내, 3회째 강등.
+async function applyRenewFailure(target: RenewTarget, now: Date, code: string): Promise<void> {
+  // 카운트를 올리고 시도 시각을 남긴다. 플랜은 아직 내리지 않는다.
+  // 읽은 값과 같을 때만 올린다 — 실행이 겹쳐도 한 번의 실패를 두 번 세지 않는다.
+  const prevCount = target.renew_fail_count ?? 0
+  const failCount = prevCount + 1
+  const { data: counted, error: failError } = await supabase
     .from('profiles')
     .update({ renew_fail_count: failCount, renew_failed_at: now.toISOString() })
     .eq('id', target.id)
+    .eq('renew_fail_count', prevCount)
+    .select('id')
   if (failError) {
     console.error(`[billing-renew] 실패 상태 기록 실패 user=${target.id}:`, failError)
     return // 기록이 안 되면 다음 주기에 무한 재시도가 되므로 여기서 멈춘다
   }
-  console.warn(`[billing-renew] 갱신 실패(${failCount}/${MAX_FAIL_COUNT}): ${target.id} code=${result.code}`)
+  if (!counted?.length) return // 겹친 실행이 이미 셌다
+  console.warn(`[billing-renew] 갱신 실패(${failCount}/${MAX_FAIL_COUNT}): ${target.id} code=${code}`)
 
   if (failCount >= MAX_FAIL_COUNT) {
     // 강등은 기존 경로를 그대로 쓴다 — syncUserPlan이 free 전환 + 채널 정리 +

@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { translations } from '@/lib/i18n/translations'
 import { AppHeader } from '@/components/AppHeader'
-import { CheckCircle2, XCircle } from 'lucide-react'
+import { CheckCircle2, Clock, XCircle } from 'lucide-react'
 import { Spinner } from '@/components/Spinner'
 
 // 1개월권(단건 결제) 결제창의 리다이렉트 착지점.
@@ -15,7 +15,8 @@ import { Spinner } from '@/components/Spinner'
 //   · 새로고침해도 서버가 멱등 처리하므로 두 번 결제되지 않는다.
 // 실패: ?fail=1 또는 ?code=&message= (창을 닫으면 code=USER_CANCEL).
 
-type Status = 'loading' | 'success' | 'fail' | 'canceled'
+// pending: 승인 결과를 아직 모른다 — 확인되면 서버가 자동으로 반영한다. 실패로 안내하면 다시 결제하게 된다.
+type Status = 'loading' | 'success' | 'pending' | 'fail' | 'canceled'
 
 function PaymentResultContent() {
   const router = useRouter()
@@ -65,6 +66,7 @@ function PaymentResultContent() {
           setPlanRefreshKey(k => k + 1)
           return
         }
+        if (data?.error === 'payment_pending') { setStatus('pending'); return }
         // 일반결제 계약 키가 없어 승인할 수 없는 경우 — /subscribe와 같은 "준비 중" 안내.
         if (res.status === 503 && data?.error === 'onetime_unavailable') {
           setFailKey('subscribe.onetimeUnavailable')
@@ -116,10 +118,12 @@ function PaymentResultContent() {
 
   const title =
     status === 'success' ? paymentResult.successTitle
+      : status === 'pending' ? paymentResult.pendingTitle
       : status === 'canceled' ? paymentResult.canceledTitle
         : paymentResult.failTitle
   const desc =
     status === 'success' ? (expiresLabel ? t('paymentResult.successDesc', { date: expiresLabel }) : null)
+      : status === 'pending' ? paymentResult.pendingDesc
       : status === 'canceled' ? paymentResult.canceledDesc
         : failKey ? t(failKey) : failMessage
 
@@ -146,14 +150,16 @@ function PaymentResultContent() {
         ) : (
           <>
             <div style={{ ...card, marginBottom: 16 }}>
-              {status === 'success'
+              {status === 'pending'
+                ? <Clock size={30} style={{ color: 'var(--text-tertiary)' }} />
+                : status === 'success'
                 ? <CheckCircle2 size={30} style={{ color: 'var(--success)' }} />
                 : <XCircle size={30} style={{ color: status === 'canceled' ? 'var(--text-tertiary)' : 'var(--danger)' }} />}
               <h1 style={titleStyle}>{title}</h1>
               {desc && <div style={descStyle}>{desc}</div>}
             </div>
 
-            {status === 'success' ? (
+            {status === 'success' || status === 'pending' ? (
               <button style={primaryBtn} onClick={() => router.push('/dashboard')}>
                 {subscribeSuccess.goDashboard}
               </button>

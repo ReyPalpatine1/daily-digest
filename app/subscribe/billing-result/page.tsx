@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { translations } from '@/lib/i18n/translations'
 import { AppHeader } from '@/components/AppHeader'
-import { CheckCircle2, XCircle } from 'lucide-react'
+import { CheckCircle2, Clock, XCircle } from 'lucide-react'
 import { Spinner } from '@/components/Spinner'
 
 // 토스 카드 등록창의 리다이렉트 착지점.
@@ -24,6 +24,7 @@ type Status =
   | 'alreadyActive' // 카드는 등록됐고, 이미 이용 중이라 결제하지 않음
   | 'cardChanged'   // 카드만 교체
   | 'chargeFailed'  // 카드는 등록됐으나 결제 실패
+  | 'chargePending' // 결제 결과 확인 중 — 확인되면 서버가 자동으로 반영한다
   | 'fail'          // 카드 등록 자체 실패
   | 'canceled'      // 사용자가 창을 닫음
 
@@ -81,6 +82,7 @@ function BillingResultContent() {
       setStatus('charging')
       const chargeRes = await fetch('/api/billing/charge', { method: 'POST' })
       const charge = await chargeRes.json().catch(() => ({}))
+      if (charge?.error === 'payment_pending') { setStatus('chargePending'); return }
       if (chargeRes.ok && charge?.ok) {
         setExpiresAt(typeof charge.planExpiresAt === 'string' ? charge.planExpiresAt : null)
         // 이용 기간이 남아 있으면 지금 결제되지 않는다 — 만료일부터 매월 결제된다.
@@ -101,6 +103,7 @@ function BillingResultContent() {
   }, [authKey, customerKey, intent, failFlag, failCode, failMessageParam, t])
 
   const billingResult = (((translations as Record<string, any>)[locale]?.billingResult) ?? translations.en.billingResult) as typeof translations.ko.billingResult
+  const paymentResult = (((translations as Record<string, any>)[locale]?.paymentResult) ?? translations.en.paymentResult) as typeof translations.ko.paymentResult
   const subscribeSuccess = (((translations as Record<string, any>)[locale]?.subscribeSuccess) ?? translations.en.subscribeSuccess) as typeof translations.ko.subscribeSuccess
 
   const dateLocale = locale === 'ko' ? 'ko-KR' : 'en-US'
@@ -136,10 +139,12 @@ function BillingResultContent() {
     fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.7, marginTop: 6,
   }
 
+  const isPending = status === 'chargePending'
   const isDone = status === 'paid' || status === 'scheduled' || status === 'alreadyActive' || status === 'cardChanged'
 
   const title =
     status === 'paid' ? billingResult.paidTitle
+      : status === 'chargePending' ? paymentResult.pendingTitle
       : status === 'scheduled' ? billingResult.successTitle
       : status === 'cardChanged' ? billingResult.cardChangedTitle
         : status === 'alreadyActive' ? billingResult.successTitle
@@ -148,6 +153,7 @@ function BillingResultContent() {
               : billingResult.failTitle
   const desc =
     status === 'paid' ? (expiresLabel ? t('billingResult.paidDesc', { date: expiresLabel }) : null)
+      : status === 'chargePending' ? paymentResult.pendingDesc
       : status === 'scheduled' ? (expiresLabel ? t('subscribe.autoRenewFromDate', { date: expiresLabel }) : null)
       : status === 'cardChanged' ? billingResult.cardChangedDesc
         : status === 'alreadyActive' ? billingResult.alreadyActiveDesc
@@ -181,14 +187,16 @@ function BillingResultContent() {
         ) : (
           <>
             <div style={{ ...card, marginBottom: 16 }}>
-              {isDone
+              {isPending
+                ? <Clock size={30} style={{ color: 'var(--text-tertiary)' }} />
+                : isDone
                 ? <CheckCircle2 size={30} style={{ color: 'var(--success)' }} />
                 : <XCircle size={30} style={{ color: status === 'canceled' ? 'var(--text-tertiary)' : 'var(--danger)' }} />}
               <h1 style={titleStyle}>{title}</h1>
               {desc && <div style={descStyle}>{desc}</div>}
             </div>
 
-            {isDone ? (
+            {isDone || isPending ? (
               <button style={primaryBtn} onClick={() => router.push('/dashboard')}>
                 {subscribeSuccess.goDashboard}
               </button>

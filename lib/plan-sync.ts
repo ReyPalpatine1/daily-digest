@@ -95,48 +95,20 @@ export async function restoreDeliveryToEmail(userId: string): Promise<void> {
 // 지난 사이클의 워터마크가 남아 있어 종료 안내가 다시 나가지 않는다.
 // cancel_at_period_end는 auto일 때만 false로 되돌린다 —
 // 해지 예약 상태에서 1개월권을 사면 자동 갱신이 조용히 되살아나면 안 되기 때문이다.
+//
+// ★ 계산과 쓰기는 DB 함수(apply_paid_plan, sql/payment_integrity.sql)가 한 번에 한다.
+//   결제 확정(settle_payment)도 같은 함수를 부르므로 규칙을 바꿀 때는 그 함수만 고치면 된다.
 export async function applyPaidPlan(userId: string, kind: 'auto' | 'onetime'): Promise<string> {
-  const now = nowUtc()
-  let base = now
-
-  if (kind === 'onetime') {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('plan_expires_at')
-      .eq('id', userId)
-      .single()
-    const current = profile?.plan_expires_at ? new Date(profile.plan_expires_at) : null
-    // 이미 지난 만료일에 이어붙이면 과거로 계산된다 — 지금보다 미래일 때만 기준으로 삼는다.
-    if (current && current > now) base = current
+  const { data, error } = await supabase.rpc('apply_paid_plan', {
+    p_user_id: userId,
+    p_kind: kind,
+    p_period_days: PERIOD_DAYS,
+  })
+  if (error || typeof data !== 'string') {
+    throw new Error(`플랜 반영 실패: ${error?.message ?? '만료일 없음'}`)
   }
-
-  const expiresAt = new Date(base.getTime() + PERIOD_DAYS * 24 * 60 * 60 * 1000).toISOString()
-
-  const { error } = await supabase
-    .from('profiles')
-    .update({
-      plan: 'pro',
-      plan_status: kind === 'auto' ? 'active' : 'onetime',
-      plan_expires_at: expiresAt,
-      plan_changed_at: now.toISOString(),
-      trial_ending_notified_at: null,
-      trial_ended_notified_at: null,
-      trial_ending_popup_seen_at: null,
-      trial_ended_popup_seen_at: null,
-      renew_fail_count: 0,
-      renew_failed_at: null,
-      renew_notified_at: null,
-      sub_ended_notified_at: null,
-      ...(kind === 'auto' ? { cancel_at_period_end: false } : {}),
-    })
-    .eq('id', userId)
-  if (error) throw new Error(`플랜 반영 실패: ${error.message}`)
-
-  // 무료 강등 때 잠긴 채널을 되살린다.
-  await activateAllChannels(userId)
-
-  console.log(`💳 유료 플랜 반영: ${userId} (${kind}) → ${expiresAt}`)
-  return expiresAt
+  console.log(`💳 유료 플랜 반영: ${userId} (${kind}) → ${data}`)
+  return data
 }
 
 // 결제 없이 자동 갱신만 켠다 — 이미 이용 기간이 남아 있는 사용자용.

@@ -31,7 +31,7 @@ const SENT_LOG_TYPES = ['digest', 'breaking', 'preview']
 // PostgREST .in() 은 id를 URL에 싣는다 — uuid 150개면 약 5.5KB로, 헤더 한도 안에 들어간다.
 const IN_CHUNK = 150
 
-const STATUSES = ['all', 'done', 'failed', 'pending', 'canceled', 'recovery'] as const
+const STATUSES = ['all', 'done', 'failed', 'pending', 'unknown', 'canceled', 'recovery'] as const
 type StatusFilter = (typeof STATUSES)[number]
 const PERIODS = ['all', '30', '365', 'custom'] as const
 type PeriodFilter = (typeof PERIODS)[number]

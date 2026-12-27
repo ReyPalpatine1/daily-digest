@@ -203,6 +203,11 @@ function SubscribeContent() {
         setSubmitting(false)
         return
       }
+      if (order?.error === 'payment_pending') {
+        showToast('subscribe.paymentPending')
+        setSubmitting(false)
+        return
+      }
       if (!res.ok || !order?.orderId) {
         showToast('adminUsers.actionFailed')
         setSubmitting(false)

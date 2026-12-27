@@ -2,15 +2,18 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { TOSS_API, tossAuthHeader, type TossPaymentResponse } from '@/lib/billing'
 import { applyRefundToAccount } from '@/lib/refund-apply'
+import { applyTossState, type UnsettledPayment } from '@/lib/billing-settle'
 
 // 토스 웹훅 — PAYMENT_STATUS_CHANGED.
 // 상점관리자에서 직접 취소(환불)한 결제를 계정에 반영한다. 프로필 환불과 같은 함수로 처리한다.
 // (프로필 환불 직후 같은 건의 웹훅이 와도 refunded_at 잠금에 걸려 아무것도 하지 않는다)
+// 승인 응답을 받지 못해 미확정으로 남은 결제도 여기서 확정한다. 같은 웹훅이 여러 번 와도
+// 확정은 DB 함수가 한 번만 처리한다. (자동결제는 완료 웹훅이 오지 않아 cron 재조회가 맡는다)
 //
 // ★ 로그인 없이 토스 서버가 호출한다. 이 웹훅은 서명이 없어 누구나 위조해 보낼 수 있으므로
 //   본문은 "어느 주문을 다시 확인할지"를 알려주는 힌트로만 쓴다.
 //   ① orderId로 우리 결제 행을 찾고 ② 행의 kind에 맞는 시크릿으로 토스에 실제 상태를 다시 조회해
-//   ③ 토스가 CANCELED라고 답할 때만 계정을 처리한다. 본문의 status는 보지 않는다.
+//   ③ 토스가 답한 상태로만 계정을 처리한다. 본문의 status는 보지 않는다.
 // ★ 환불 자격(refund-eligibility)은 적용하지 않는다 — 운영자가 이미 결정해 돈을 돌려준 건이다.
 // ★ 응답: 처리했거나 무시할 건은 200. 다시 받으면 처리될 수 있는 경우(토스 조회 실패·DB 오류)만
 //   500 — 토스가 재전송한다. 10초 안에 응답해야 하므로 무거운 일은 하지 않는다.
@@ -47,7 +50,7 @@ export async function POST(req: Request) {
   // ① 우리 결제 행.
   const { data: row, error: rowError } = await serviceClient
     .from('payments')
-    .select('id, user_id, kind, status, payment_key, order_id')
+    .select('id, user_id, kind, status, payment_key, order_id, amount, claimed_at, billing_cycle')
     .eq('order_id', orderId)
     .maybeSingle()
 
@@ -110,6 +113,14 @@ export async function POST(req: Request) {
   }
 
   const status = toss.status ?? null
+
+  // 토스는 승인했는데 우리 기록이 완료가 아닌 결제 — 확정한다(취소까지 됐으면 환불 처리도 함께).
+  // 승인 실패(ABORTED·EXPIRED)는 갱신 실패 처리와 이어지므로 cron 재조회에 맡긴다.
+  if (row.status !== 'done' && userId && (status === 'DONE' || status === 'CANCELED' || status === 'PARTIAL_CANCELED')
+      && (row.claimed_at || status === 'DONE')) {
+    const applied = await applyTossState(serviceClient, row as unknown as UnsettledPayment, toss, 'billing/webhook')
+    return applied.state === 'waiting' && applied.code === 'plan_sync_failed' ? retry() : ok()
+  }
 
   if (status === 'PARTIAL_CANCELED') {
     console.warn(`[billing/webhook] ⚠️ 부분 취소 — 수동 확인 필요: payment=${paymentId} order=${orderId} user=${userId}`)
