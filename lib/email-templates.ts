@@ -531,7 +531,7 @@ export function buildEmailVerifyHtml(locale: EmailLocale, email: string, confirm
     <div style="background:#FFFFFF;border-radius:10px;padding:32px 24px;border:1px solid #E5E5E5;text-align:center;">
       <div style="font-size:20px;font-weight:600;color:#0A0A0A;margin-bottom:8px;">${escapeHtml(et(locale, 'emailVerify.heading'))}</div>
       <div style="font-size:14px;font-weight:600;color:#0A0A0A;margin-bottom:12px;word-break:break-all;">${escapeHtml(email)}</div>
-      <div style="font-size:13px;color:#71717A;line-height:1.7;margin-bottom:20px;">${escapeHtml(et(locale, 'emailVerify.desc', { minutes: String(validMinutes) }))}</div>
+      <div style="font-size:13px;color:#71717A;line-height:1.7;margin-bottom:20px;">${escapeHtml(et(locale, 'emailVerify.desc'))}<br>${escapeHtml(et(locale, 'emailVerify.expire', { minutes: String(validMinutes) }))}</div>
       <a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:10px 18px;background:#0A0A0A;color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">
         ${escapeHtml(et(locale, 'emailVerify.cta'))}
       </a>
