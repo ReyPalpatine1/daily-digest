@@ -7,7 +7,7 @@ import { supabase } from '@/lib/supabase'
 import { TOAST_LONG_MS } from '@/lib/toast'
 
 // 초기 렌더 플래시 방지: localStorage → 브라우저 언어 폴백 (DB는 마운트 후 비동기로 덮어씀).
-function detectInitialLocale(): Locale {
+export function detectInitialLocale(): Locale {
   if (typeof window === 'undefined') return 'ko'
   try {
     const saved = localStorage.getItem('locale')
@@ -124,7 +124,8 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     // 실제로 언어가 바뀐 경우에만 안내. 같은 언어를 다시 고르면 바뀐 게 없으므로 띄우지 않는다.
     // 저장(localStorage·DB)은 기존과 동일하게 항상 수행한다 — 여기서 조기 반환하면
     // DB 값이 어긋나 있던 계정이 계속 어긋난 채로 남는다.
-    if (newLocale !== locale) {
+    // 안내 내용이 받은 요약·다음 발송에 관한 것이라 로그인 전에는 띄우지 않는다.
+    if (newLocale !== locale && userIdRef.current) {
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       setShowLocaleNotice(true)
       noticeTimerRef.current = setTimeout(() => {

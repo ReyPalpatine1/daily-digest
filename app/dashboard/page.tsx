@@ -7,6 +7,7 @@ import type { Category, Channel, Settings, Digest, Profile } from '@/lib/supabas
 import { recordSignupRef } from '@/lib/signup-ref'
 import { captureShareIntent, readShareIntent, clearShareIntent } from '@/lib/share-intent'
 import { useTranslation } from '@/lib/i18n/useTranslation'
+import { detectInitialLocale } from '@/lib/i18n/LocaleProvider'
 import UserPlanBadge from '@/components/UserPlanBadge'
 import LogoMark from '@/components/LogoMark'
 import { UpgradeButton } from '@/components/UpgradeButton'
@@ -324,7 +325,8 @@ export default function Dashboard() {
   const plan: 'FREE' | 'PRO' = isPro ? 'PRO' : 'FREE'
   // 광고 노출 조건 — Pro면 애초에 없고, 닫으면 그 영역만 사라진다.
   const showHistoryAds = !isPro && !adsHiddenHistory
-  const showChannelAds = !isPro && !adsHiddenChannels
+  // 채널 탭의 홍보(Pro 배너·광고)는 첫 채널을 등록한 뒤부터 보여준다 — 신규 사용자는 채널 추가가 먼저다.
+  const showChannelAds = !isPro && !adsHiddenChannels && channels.length > 0
 
   // --- Phase 3: 채널 탭 검색 상태 ---
   const [channelSearch, setChannelSearch] = useState('')
@@ -413,6 +415,9 @@ export default function Dashboard() {
             breaking_keywords: ['속보'],
             breaking_alert: true,
             active: true,
+            // 가입 화면에서 쓰던 언어. 빠뜨리면 DB 기본값(ko)이 다음 접속·메일 언어를 덮어쓴다.
+            // (state의 locale은 이 effect가 만들어진 시점의 옛값이라 쓰지 않는다)
+            locale: detectInitialLocale(),
           })
           // 시간대는 브라우저에서 감지해 저장한다(DB 기본값은 한국 시간).
           // 실패해도 기본 설정은 남도록 insert와 분리한다.
@@ -1664,8 +1669,8 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {/* Pro 업그레이드 배너 (Free만 — 관리자도 DB 플랜 기준) */}
-              {plan === 'FREE' && (
+              {/* Pro 업그레이드 배너 (Free만 — 관리자도 DB 플랜 기준). 첫 채널 등록 전에는 숨긴다. */}
+              {plan === 'FREE' && channels.length > 0 && (
                 <div style={{
                   display: 'flex', alignItems: 'center', gap: 14,
                   background: 'linear-gradient(135deg, var(--bg-card) 0%, var(--bg-subtle) 100%)',
@@ -3336,9 +3341,8 @@ export default function Dashboard() {
             {/* 광고 카드 — 무료 사용자 한정, 화면 최하단 밀착(footer 방식).
                 marginTop:auto가 flex 컬럼에서 남는 공간을 위로 밀어 광고를 바닥에 붙인다. */}
             {showChannelAds && (
-              <div style={{ marginTop: 'auto', paddingTop: 32, marginBottom: 8 }}>
-                <AdCard source="dashboard" t={t} onClose={hideChannelAds} />
-              </div>
+              <AdCard source="dashboard" t={t} onClose={hideChannelAds}
+                style={{ marginTop: 'auto', paddingTop: 32, marginBottom: 8 }} />
             )}
           </>
         )}

@@ -116,9 +116,14 @@ async function runBreaking(userId: string): Promise<{ status: number; body: any 
       return { status: 500, body: { error: profileError.message } }
     }
 
+    // 속보는 Pro 전용. breaking_alert는 가입 시 기본으로 켜지므로 플랜을 반드시 확인한다.
+    // (만료 동기화가 먼저 돌아야 하므로 syncUserPlan 뒤에 둔다)
     const isPro = currentPlan === 'pro' || currentPlan === 'vip'
+    if (!isPro) {
+      return { status: 200, body: { message: 'Pro 전용 기능' } }
+    }
 
-    const { data: allChannels, error: channelsError } = await supabase
+    const { data: channels, error: channelsError } = await supabase
       .from('channels')
       .select('*')
       .eq('user_id', userId)
@@ -127,11 +132,6 @@ async function runBreaking(userId: string): Promise<{ status: number; body: any 
       console.error('Channels fetch error:', channelsError)
       return { status: 500, body: { error: channelsError.message } }
     }
-
-    // Free는 활성 채널만 속보 감시. Pro/VIP는 전체.
-    const channels = isPro
-      ? allChannels
-      : (allChannels ?? []).filter(c => c.is_active !== false)
 
     if (!channels?.length) {
       return { status: 200, body: { message: '채널 없음' } }
