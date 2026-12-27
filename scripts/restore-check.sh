@@ -5,7 +5,7 @@
 set -euo pipefail
 DUMP=$1; STAMP=$2; PSQL=${PSQL:?}; DB=restore_check
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; chmod 700 "$W"
-q() { $PSQL -d "$DB" -X -At -v VERBOSITY=sqlstate -c "$1" 2>/dev/null || echo ERR; }
+q() { $PSQL -d "$DB" -X -At -v VERBOSITY=sqlstate -c "$1" </dev/null 2>/dev/null || echo ERR; }
 FAIL=0; bad() { echo "✗ $1"; FAIL=1; }; ok() { echo "✓ $1"; }
 
 gzip -t "$DUMP" 2>/dev/null && ok "압축 파일 정상" || { bad "압축 파일 손상"; exit 1; }

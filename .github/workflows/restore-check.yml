@@ -41,12 +41,14 @@ jobs:
         run: |
           set -euo pipefail
           PW=$(openssl rand -hex 16); echo "::add-mask::$PW"; echo "PW=$PW" >> "$GITHUB_ENV"
-          docker run -d --name rc --network none -e POSTGRES_PASSWORD="$PW" public.ecr.aws/supabase/postgres:17.4.1.074 >/dev/null
-          for _ in $(seq 60); do
-            docker exec -e PGPASSWORD="$PW" rc psql -h 127.0.0.1 -U supabase_admin -d postgres -Atc 'select 1' >/dev/null 2>&1 && exit 0
-            sleep 2
-          done
-          echo "임시 DB가 뜨지 않음"; exit 1
+          docker run -q -d --name rc --network none -e POSTGRES_PASSWORD="$PW" public.ecr.aws/supabase/postgres:17.4.1.074 >/dev/null
+          run() { docker exec -e PGPASSWORD="$PW" rc psql -h 127.0.0.1 -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -At "$@"; }
+          ready() { for _ in $(seq 60); do run -c 'select 1' >/dev/null 2>&1 && return 0; sleep 2; done; echo "임시 DB가 뜨지 않음"; return 1; }
+          ready
+          # pg_cron은 지정된 DB에만 설치된다. 복원한 예약 작업이 임시 DB에서 실행되지 않게 끈다
+          run -c "ALTER SYSTEM SET cron.database_name = 'restore_check'" -c "ALTER SYSTEM SET cron.launch_active_jobs = off"
+          docker restart rc >/dev/null
+          ready
 
       - name: Restore and check
         run: |
