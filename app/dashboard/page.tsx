@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase, checkIsPro } from '@/lib/supabase'
+import { fetchIsAdmin } from '@/lib/admin-client'
 import type { Category, Channel, Settings, Digest, Profile } from '@/lib/supabase'
 import { recordSignupRef } from '@/lib/signup-ref'
 import { captureShareIntent, readShareIntent, clearShareIntent } from '@/lib/share-intent'
@@ -361,12 +362,16 @@ export default function Dashboard() {
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
       // 리다이렉트 경로는 화면이 곧 사라지므로 스켈레톤을 유지한 채 빠진다.
-      if (!data.user) { window.location.href = '/'; return }
+      if (!data.user) {
+        // 구글 로그인이 오류로 돌아온 경우 횟수만 알린다(사용자가 직접 취소한 것은 제외).
+        const authError = new URLSearchParams(window.location.search).get('error')
+        if (authError && authError !== 'access_denied') navigator.sendBeacon?.('/api/login-failed')
+        window.location.href = '/'
+        return
+      }
       try {
         setUser(data.user)
-        const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
-        const isAdminUser = adminEmails.includes(data.user.email?.toLowerCase() ?? '')
-        setIsAdmin(isAdminUser)
+        fetchIsAdmin(data.user.id).then(setIsAdmin)
 
         // 프로필 없으면 자동 생성 (신규 가입자는 plan='free')
         const { data: profileRow } = await supabase

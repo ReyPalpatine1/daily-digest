@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     // 해시·조회가 실패하면 shouldCountAdClick이 true를 돌려주므로 기존대로 기록된다.
     let visitorHash: string | null = null
     try {
-      visitorHash = await hashVisitor(resolveClientIp(request))
+      visitorHash = hashVisitor(resolveClientIp(request))
     } catch (e) {
       // 해시 실패 → 중복 판정을 건너뛰고 기존 동작대로 기록한다.
       console.error('[ad-click] 방문자 해시 계산 실패(중복 판정 생략):', e)

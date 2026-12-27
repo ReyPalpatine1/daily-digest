@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { resolveAdminRecipients, sendAdminBulkErrorEmail } from '@/lib/mailer'
-import { isCronRequest } from '@/lib/route-auth'
+import { isDiagnosticRequest } from '@/lib/route-auth'
 
 export const maxDuration = 30
 
@@ -25,7 +25,7 @@ function maskList(raw: string | undefined): string | null {
 
 // 시크릿은 헤더(Authorization: Bearer)로만 받는다 — 주소에 넣으면 요청 로그에 원문이 남는다.
 export async function GET(req: Request) {
-  if (!isCronRequest(req)) {
+  if (!isDiagnosticRequest(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -47,7 +47,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!isCronRequest(req)) {
+  if (!isDiagnosticRequest(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 

@@ -46,7 +46,7 @@ export async function POST(req: Request) {
   if (limited) return limited
 
   // 신고자 식별용 해시 — 원본 IP는 저장하지 않는다(해시 알고리즘은 lib/visit-guard.ts 공용).
-  const reporterHash = await hashVisitor(ip)
+  const reporterHash = hashVisitor(ip)
 
   const result = await createShareReport({
     token,

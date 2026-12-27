@@ -14,6 +14,7 @@ const RULES = {
   billing_order: { limit: 10, windowSeconds: 10 * 60 },
   telegram_link: { limit: 10, windowSeconds: 60 },
   ad_consent_on: { limit: 10, windowSeconds: 60 },
+  login_failed: { limit: 10, windowSeconds: 60 * 60 },
   share_report: { limit: 5, windowSeconds: 60 * 60 },
 } as const
 

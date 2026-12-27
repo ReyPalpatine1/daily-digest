@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
+import { fetchIsAdmin } from '@/lib/admin-client'
 import { useRouter } from 'next/navigation'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { AdminHeader } from '@/components/AdminHeader'
@@ -50,6 +51,7 @@ const SUMMARIZE_ONE_ERROR: Record<string, string> = {
   bad_url: '유튜브 주소를 인식하지 못했습니다.',
   no_video: '영상 정보를 가져오지 못했습니다.',
   no_transcript: '자막을 가져오지 못했습니다.',
+  budget_reached: 'Gemini 비용 상한에 도달해 요약하지 않았습니다.',
 }
 const SUMMARIZE_ONE_ERROR_FALLBACK = '요약에 실패했습니다.'
 
@@ -129,9 +131,9 @@ export default function AdminSystemPage() {
       const { data: { user } } = await supabase.auth.getUser()
       if (cancelled) return
       if (!user) { router.push('/'); return }
-      const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '')
-        .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-      if (!adminEmails.includes((user.email ?? '').toLowerCase())) {
+      const admin = await fetchIsAdmin(user.id)
+      if (cancelled) return
+      if (!admin) {
         router.push('/dashboard')
         return
       }

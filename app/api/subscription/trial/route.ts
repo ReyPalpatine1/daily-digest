@@ -41,7 +41,8 @@ export async function GET() {
   }
 
   const serviceClient = createClient(supabaseUrl, supabaseServiceRoleKey)
-  const { eligible } = await checkTrialEligibility(serviceClient, user)
+  const { eligible, unavailable } = await checkTrialEligibility(serviceClient, user)
+  if (unavailable) return NextResponse.json({ error: 'trial_check_failed' }, { status: 503 })
   return NextResponse.json({ eligible })
 }
 
@@ -59,10 +60,13 @@ export async function POST() {
   const serviceClient = createClient(supabaseUrl, supabaseServiceRoleKey)
 
   // trial_used 검사 + 재가입 재악용 방지(탈퇴해도 남는 trial_history 이력 대조).
-  const { eligible, profile, emailHash, platformId } = await checkTrialEligibility(
+  const { eligible, unavailable, profile, emailHash, platformId } = await checkTrialEligibility(
     serviceClient,
     user
   )
+  if (unavailable) {
+    return NextResponse.json({ error: 'trial_check_failed' }, { status: 503 })
+  }
   if (!eligible) {
     return NextResponse.json({ error: 'trial_already_used' }, { status: 409 })
   }
@@ -80,7 +84,8 @@ export async function POST() {
 
   const planExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
-  const { error: updateError } = await serviceClient
+  // 동시에 여러 번 눌러도 한 번만 시작되도록 아직 쓰지 않은 상태일 때만 바꾼다.
+  const { data: started, error: updateError } = await serviceClient
     .from('profiles')
     .update({
       plan: 'pro',
@@ -90,10 +95,16 @@ export async function POST() {
       plan_changed_at: new Date().toISOString(), // 체험 시작 = Pro 전환 시각(통계 기준)
     })
     .eq('id', user.id)
+    .not('trial_used', 'is', true)
+    .select('id')
 
   if (updateError) {
     console.error('[subscription/trial] 체험 시작 실패:', user.id, updateError.message)
     return NextResponse.json({ error: 'server_error' }, { status: 500 })
+  }
+
+  if (!started?.length) {
+    return NextResponse.json({ error: 'trial_already_used' }, { status: 409 })
   }
 
   // 체험 사용 이력 기록(탈퇴 후에도 보존되어 재체험 차단에 사용).

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
+import { fetchIsAdmin } from '@/lib/admin-client'
 import { useRouter } from 'next/navigation'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { PlanBadge, getPlanBadge } from '@/components/PlanBadge'
@@ -24,6 +25,7 @@ type AdminUser = {
   emailSuccessRate: number | null
   vipGrantedBy: string | null
   vipGrantedAt: string | null
+  isAdmin: boolean
 }
 
 type Summary = { total: number; free: number; pro: number; vip: number }
@@ -81,9 +83,9 @@ export default function AdminUsersPage() {
       const { data: { user } } = await supabase.auth.getUser()
       if (cancelled) return
       if (!user) { router.push('/'); return }
-      const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '')
-        .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-      if (!adminEmails.includes((user.email ?? '').toLowerCase())) {
+      const admin = await fetchIsAdmin(user.id)
+      if (cancelled) return
+      if (!admin) {
         router.push('/dashboard')
         return
       }
@@ -392,7 +394,7 @@ export default function AdminUsersPage() {
                   </td>
                 </tr>
               ) : visible.map(u => {
-                const badgeKind = getPlanBadge(u.email, u.plan)
+                const badgeKind = getPlanBadge(u.isAdmin, u.plan)
                 const isAdminRow = badgeKind === 'ADMIN'
                 return (
                 <tr key={u.id}>

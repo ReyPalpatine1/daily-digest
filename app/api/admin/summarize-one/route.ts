@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { getAuthedUser, isAdminEmail } from '@/lib/route-auth'
+import { getAuthedUser, isAdminUser } from '@/lib/route-auth'
 import { getTranscript, summarizeVideo, type SummaryResult } from '@/lib/gemini'
 import { getSummary } from '@/lib/video-pool'
 import { sendDigestEmail } from '@/lib/mailer'
 import { logApiUsage, SYSTEM_USER_ID } from '@/lib/api-usage'
+import { reserveApiBudget } from '@/lib/api-budget'
 
 // 관리자 단건 요약 도구 — 유튜브 주소 하나를 받아 요약해서 관리자 본인에게 메일로 보내고,
 // 메일 발송이 성공하면 관리자 본인의 열람 기록(digests)에 1행 추가한다.
@@ -79,6 +80,7 @@ type VideoInfo = { title: string; channelTitle: string; publishedAt: string }
 async function fetchVideoInfo(videoId: string): Promise<VideoInfo | null> {
   // Cloudflare 호환: env는 함수 내부에서 읽는다.
   const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY!
+  await reserveApiBudget('youtube', 1, { force: true }) // 관리자가 가끔 쓰는 도구라 막지 않고 세기만 한다
   try {
     const res = await fetch(
       `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoId}&key=${YOUTUBE_API_KEY}`
@@ -113,7 +115,7 @@ export async function POST(request: Request) {
   // 관리자 권한 확인 — ADMIN_EMAILS 대조. route-auth의 헬퍼가 env를 함수 내부에서 읽는다.
   const user = await getAuthedUser()
   if (!user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!isAdminEmail(user.email)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!isAdminUser(user)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const body = await request.json().catch(() => ({}))
   const videoId = extractVideoId(typeof body?.url === 'string' ? body.url : '')
@@ -154,6 +156,7 @@ export async function POST(request: Request) {
       transcriptExhausted: exhausted,
     })
     // 일시적 실패는 가짜 성공 객체로 돌아온다 → 저장도 발송도 하지 않는다.
+    if (summary.failReason === 'budget') return fail('budget_reached', 503)
     if (summary.errorInfo || summary.summaryBasis === '요약 실패') {
       console.error(`[admin/summarize-one] 요약 실패 (${videoId}): ${summary.errorInfo ?? summary.summaryBasis}`)
       return fail('summarize_failed', 502)

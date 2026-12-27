@@ -7,6 +7,9 @@
 	// 커스텀 워커 엔트리(fetch는 .open-next/worker.js에 위임 + scheduled 추가).
 	// cf:build(opennextjs-cloudflare build)는 main과 무관하게 .open-next/worker.js를 생성한다.
 	"main": "worker.ts",
+	// 배포 버전마다 생기는 미리보기 주소(…-daily-digest….workers.dev)를 끈다.
+	// 옛 버전의 코드가 운영 비밀값을 가진 채 공개 주소로 계속 열려 있기 때문이다.
+	"preview_urls": false,
 	// Cloudflare Cron Triggers — 기존 GitHub Actions와 동일 주기(15분). scheduled가 collect→cron 호출.
 	"triggers": {
 		"crons": ["*/15 * * * *"]

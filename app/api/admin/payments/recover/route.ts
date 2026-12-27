@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
+import { isAdminUser } from '@/lib/route-auth'
 import { applyPaidPlan } from '@/lib/plan-sync'
 
 // 결제 수동 복구 — "결제는 성공했는데 Pro가 안 켜진" 계정을 결제 기록대로 되돌린다.
@@ -14,7 +15,6 @@ import { applyPaidPlan } from '@/lib/plan-sync'
 export async function POST(request: Request) {
   // 관리자 권한 확인 — 기존 admin 라우트와 동일 패턴.
   // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로 핸들러 안에서 읽는다.
-  const adminEmails = (process.env.ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_KEY!
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const adminEmail = user.email.toLowerCase()
-  if (!adminEmails.includes(adminEmail)) {
+  if (!isAdminUser(user)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

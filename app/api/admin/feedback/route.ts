@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
+import { isAdminUser } from '@/lib/route-auth'
 
 // 관리자 피드백 조회/상태변경 (feedback 최신순 + before 커서 페이지네이션)
 
@@ -14,7 +15,6 @@ async function authAdmin(): Promise<
   | { serviceClient: SupabaseClient; response?: undefined }
   | { serviceClient?: undefined; response: NextResponse }
 > {
-  const adminEmails = (process.env.ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_KEY!
@@ -41,7 +41,7 @@ async function authAdmin(): Promise<
   if (userError || !user?.email) {
     return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
-  if (!adminEmails.includes(user.email.toLowerCase())) {
+  if (!isAdminUser(user)) {
     return { response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
 

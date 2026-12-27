@@ -28,6 +28,7 @@ export default function ReviewLoginPage() {
       const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
       // 실패 사유는 노출하지 않고 한 문장으로 통일한다.
       if (signInError) {
+        navigator.sendBeacon?.('/api/login-failed') // 횟수만 센다(이상 행동 감지용)
         setError('로그인에 실패했습니다.')
         setPending(false)
         return

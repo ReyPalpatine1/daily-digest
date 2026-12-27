@@ -14,6 +14,14 @@ export function isCronRequest(req: Request): boolean {
   return req.headers.get('authorization') === `Bearer ${secret}`
 }
 
+// 관리자 진단용 API(메일 발송·자막 점검) 호출 여부 — Authorization: Bearer ${ADMIN_DIAG_SECRET}.
+// 예약 작업의 CRON_SECRET과 나눠, 한쪽이 새도 다른 쪽은 쓸 수 없게 한다. 미설정이면 진단용 API는 닫혀 있다.
+export function isDiagnosticRequest(req: Request): boolean {
+  const secret = process.env.ADMIN_DIAG_SECRET
+  if (!secret) return false
+  return req.headers.get('authorization') === `Bearer ${secret}`
+}
+
 // 세션 사용자 (쿠키 기반). 미로그인·오류면 null.
 export async function getAuthedUser() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
@@ -81,7 +89,20 @@ export async function getAuthedUserIdFast(): Promise<string | null> {
   }
 }
 
-// 관리자 이메일 여부 (ADMIN_EMAILS 쉼표 목록, 대소문자 무시).
+// 관리자 회원 ID 목록 (ADMIN_USER_IDS 쉼표 목록). 비어 있으면 아직 이메일 기준을 쓴다는 뜻이다.
+export function adminUserIds(): string[] {
+  return (process.env.ADMIN_USER_IDS ?? '').split(',').map(id => id.trim().toLowerCase()).filter(Boolean)
+}
+
+// 관리자 판정 — ADMIN_USER_IDS가 있으면 회원 ID로만 판정한다(이메일이 같아도 ID가 다르면 관리자가 아니다).
+// 설정 전에는 기존 ADMIN_EMAILS로 판정해 관리자가 잠기지 않게 한다. 모든 관리자 API가 이 함수를 쓴다.
+export function isAdminUser(user: { id?: string | null; email?: string | null }): boolean {
+  const ids = adminUserIds()
+  if (ids.length) return Boolean(user.id && ids.includes(user.id.toLowerCase()))
+  return isAdminEmail(user.email)
+}
+
+// 관리자 이메일 여부 (ADMIN_EMAILS 쉼표 목록, 대소문자 무시). 권한 판정에는 isAdminUser를 쓸 것.
 export function isAdminEmail(email?: string | null): boolean {
   if (!email) return false
   const adminEmails = (process.env.ADMIN_EMAILS ?? '')

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
+import { isAdminUser } from '@/lib/route-auth'
 
 // 관리자 공유 기능 집계 — 유효/전체 공유 수, 누적 조회수, 공유 경유 가입자, 최근 7일 생성 수.
 // 광고 클릭 집계(app/api/admin/ad-clicks)와 동일한 인증·응답 패턴.
@@ -14,7 +15,6 @@ const VIEW_COUNT_SCAN_LIMIT = 10000
 export async function GET() {
   // 관리자 권한 확인 — 기존 admin 라우트와 동일 패턴.
   // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로 핸들러 안에서 읽는다.
-  const adminEmails = (process.env.ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_KEY!
@@ -41,7 +41,7 @@ export async function GET() {
   if (userError || !user?.email) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  if (!adminEmails.includes(user.email.toLowerCase())) {
+  if (!isAdminUser(user)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

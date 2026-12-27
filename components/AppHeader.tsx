@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase, checkIsPro } from '@/lib/supabase'
+import { fetchIsAdmin } from '@/lib/admin-client'
 import type { Profile } from '@/lib/supabase'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import UserPlanBadge from '@/components/UserPlanBadge'
@@ -100,10 +101,7 @@ export function AppHeader({
       if (!data.user) { setUser(null); return } // 비로그인 확정 (undefined=로딩과 구분)
       setUser(data.user)
 
-      const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '')
-        .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-      const isAdminUser = adminEmails.includes(data.user.email?.toLowerCase() ?? '')
-      setIsAdmin(isAdminUser)
+      fetchIsAdmin(data.user.id).then(admin => { if (!cancelled) setIsAdmin(admin) })
 
       const { data: profileRow } = await supabase
         .from('profiles')

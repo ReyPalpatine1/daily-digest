@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
+import { isAdminUser } from '@/lib/route-auth'
 
 const DAY_MS = 86_400_000
 
@@ -24,8 +25,7 @@ function daysSince(iso: string | null): number {
 
 export async function GET() {
   // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로(요청 시점에 채워짐)
-  // env는 핸들러 안에서 읽는다. 최상단에서 읽으면 adminEmails가 빈 배열이 되어 403이 난다.
-  const adminEmails = (process.env.ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
+  // env는 핸들러 안에서 읽는다. 최상단에서 읽으면 값이 비어 있어 403이 난다.
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_KEY!
@@ -52,7 +52,7 @@ export async function GET() {
   if (userError || !user?.email) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  if (!adminEmails.includes(user.email.toLowerCase())) {
+  if (!isAdminUser(user)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -124,7 +124,6 @@ export async function GET() {
   // === 플랜별 하루 평균 집계용 상수/수집기 ===
   const MIN_DAYS_FOR_PLAN_AVG = 0 // 신규 전환자 하한(0이면 전환 다음날부터 바로 포함)
   const PRO_AVG_MAX_WINDOW = 30   // digests 30일 보관 한계
-  const adminEmailSet = new Set(adminEmails) // 평균 집계에서 관리자 계정 제외용
   // Pro/VIP 그룹 평균은 전환 다음날~오늘 창의 digest 수로 별도 계산 → 후보만 여기 모은다.
   const proAggRows: { id: string; windowStartIso: string; windowDays: number }[] = []
 
@@ -142,7 +141,7 @@ export async function GET() {
     // === Pro 그룹 평균 후보 수집 (관리자 제외, 전환 시점 아는 pro/vip만) ===
     // conversionBase: plan_changed_at 우선, 없으면 vip는 vip_granted_at. 전환 시점 모르는 일반 pro는 제외.
     const conversionBase = planChangedAt ?? (plan === 'vip' && vipGrantedAt ? vipGrantedAt : null)
-    if ((plan === 'pro' || plan === 'vip') && conversionBase && !adminEmailSet.has((p.email ?? '').toLowerCase())) {
+    if ((plan === 'pro' || plan === 'vip') && conversionBase && !isAdminUser(p)) {
       // 창 시작 = 전환 다음 날(전환 당일 제외 — 당일 아침 다이제스트는 이전 플랜으로 발송됐을 수 있어 오염 방지)
       const windowStartMs = new Date(conversionBase).getTime() + DAY_MS
       if (!Number.isNaN(windowStartMs)) {
@@ -184,6 +183,7 @@ export async function GET() {
       emailSuccessRate,
       vipGrantedBy: p.vip_granted_by ?? null,
       vipGrantedAt,
+      isAdmin: isAdminUser(p),
     }
   })
 
@@ -198,7 +198,7 @@ export async function GET() {
   const round1 = (n: number) => Math.round(n * 10) / 10
   const mean = (vals: number[]) => (vals.length ? round1(vals.reduce((s, v) => s + v, 0) / vals.length) : 0)
 
-  const nonAdminUsers = users.filter(u => !adminEmailSet.has(u.email.toLowerCase()))
+  const nonAdminUsers = users.filter(u => !u.isAdmin) // 관리자 계정 제외
   // 전체·Free는 개별 avgDigestsPerDay(가입경과일 min30 기준) 사용
   const overallVals = nonAdminUsers.map(u => u.avgDigestsPerDay)
   const freeVals = nonAdminUsers.filter(u => u.plan === 'free').map(u => u.avgDigestsPerDay)

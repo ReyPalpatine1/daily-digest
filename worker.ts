@@ -6,6 +6,8 @@
 
 // @ts-ignore `.open-next/worker.js`는 빌드(opennextjs-cloudflare build) 시점에 생성된다.
 import { default as handler } from "./.open-next/worker.js";
+import { canonicalRedirect } from "./lib/canonical-host";
+import { countRejection, flushRejections } from "./lib/edge-metrics";
 
 // OpenNext가 전역 선언한 빈 CloudflareEnv 인터페이스에 cron에 필요한 변수만 보강(추가적·안전).
 // (전체 wrangler types 생성본은 런타임 타입으로 전역 Response.json() 등을 unknown으로 덮어써
@@ -13,6 +15,8 @@ import { default as handler } from "./.open-next/worker.js";
 declare global {
   interface CloudflareEnv {
     CRON_SECRET: string;
+    NEXT_PUBLIC_SUPABASE_URL?: string;
+    SUPABASE_SERVICE_KEY?: string;
   }
 }
 
@@ -21,7 +25,15 @@ declare global {
 const BASE_URL = "https://dailyvideodigest.com";
 
 export default {
-  fetch: handler.fetch,
+  async fetch(request: Request, env: CloudflareEnv, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
+    const canonical = canonicalRedirect(request.url, BASE_URL);
+    if (canonical) return Response.redirect(canonical, 308);
+
+    const response: Response = await handler.fetch(request, env, ctx);
+    // 이상 행동 감지용 거절 횟수 집계. 응답을 늦추지 않도록 응답 뒤에 저장한다.
+    if (countRejection(response.status, new URL(request.url).pathname)) ctx.waitUntil(flushRejections(env));
+    return response;
+  },
 
   // Cron Triggers 진입점. 기존 GitHub Actions와 동일:
   // 1) /api/collect(공유 풀 수집) 완료 대기 → 2) /api/cron(정각 발송).
@@ -46,6 +58,16 @@ export default {
       console.log(`[scheduled] /api/cron status=${res.status}`);
     } catch (e) {
       console.error("[scheduled] /api/cron 실패:", e);
+    }
+
+    // 3) 보관 기간이 지난 기록 정리 — KST 4시대에만 부른다(하루 한 번 실행은 DB가 보장).
+    if (new Date().getUTCHours() === 19) {
+      try {
+        const res = await fetch(`${BASE_URL}/api/cleanup`, { headers });
+        console.log(`[scheduled] /api/cleanup status=${res.status}`);
+      } catch (e) {
+        console.error("[scheduled] /api/cleanup 실패:", e);
+      }
     }
   },
 };

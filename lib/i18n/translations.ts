@@ -683,6 +683,7 @@ export const translations = {
       needAgree: '약관에 동의해 주세요.',
       demoNotice: '결제 시스템은 구현 예정입니다. 데모로 Pro가 활성화됩니다.',
       trialUsedNotice: '이미 Pro 체험을 사용하셨습니다.',
+      trialCheckFailed: '체험 가능 여부를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     },
     billingResult: {
       registering: '카드를 등록하고 있습니다.',
@@ -1621,6 +1622,7 @@ export const translations = {
       needAgree: 'Please agree to the terms.',
       demoNotice: 'The payment system is coming soon. Pro is activated as a demo.',
       trialUsedNotice: 'You have already used your Pro trial.',
+      trialCheckFailed: 'We could not check your trial eligibility. Please try again shortly.',
     },
     billingResult: {
       registering: 'Registering your card.',
@@ -2555,6 +2557,7 @@ export const translations = {
       needAgree: '请先同意条款。',
       demoNotice: '支付系统即将上线。Pro 已作为演示开启。',
       trialUsedNotice: '您已使用过 Pro 试用。',
+      trialCheckFailed: '无法确认试用资格，请稍后重试。',
     },
     billingResult: {
       registering: '正在登记卡片。',
@@ -3489,6 +3492,7 @@ export const translations = {
       needAgree: '規約に同意してください。',
       demoNotice: '決済システムは近日公開予定です。Proはデモとして有効化されます。',
       trialUsedNotice: 'すでにProトライアルを利用済みです。',
+      trialCheckFailed: 'トライアルの利用可否を確認できませんでした。しばらくしてからもう一度お試しください。',
     },
     billingResult: {
       registering: 'カードを登録しています。',

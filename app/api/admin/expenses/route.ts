@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { getAuthedUser, isAdminEmail } from '@/lib/route-auth'
+import { getAuthedUser, isAdminUser } from '@/lib/route-auth'
 import {
   EXPENSE_CYCLES,
   computeExpenseSummary,
@@ -33,7 +33,7 @@ function serviceClient() {
 async function requireAdmin(): Promise<NextResponse | null> {
   const user = await getAuthedUser()
   if (!user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!isAdminEmail(user.email)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!isAdminUser(user)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   return null
 }
 

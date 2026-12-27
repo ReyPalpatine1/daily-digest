@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { fetchIsAdmin } from '@/lib/admin-client'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { AdminHeader } from '@/components/AdminHeader'
 import {
@@ -46,12 +47,12 @@ export default function EmailPreviewPage() {
 
   useEffect(() => {
     let cancelled = false
-    supabase.auth.getUser().then(({ data }) => {
+    supabase.auth.getUser().then(async ({ data }) => {
       if (cancelled) return
       if (!data.user) { router.push('/'); return }
-      const adminEmails = (process.env.NEXT_PUBLIC_ADMIN_EMAILS ?? '')
-        .split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
-      if (!adminEmails.includes((data.user.email ?? '').toLowerCase())) {
+      const admin = await fetchIsAdmin(data.user.id)
+      if (cancelled) return
+      if (!admin) {
         router.push('/dashboard')
         return
       }
