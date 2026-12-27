@@ -166,6 +166,9 @@ export const translations = {
       proChannelNotice: 'PRO 전용 채널입니다.',
       telegramChatId: 'Chat ID',
       telegramHelp: '텔레그램에서 봇에 /start 후, @userinfobot에게 메시지를 보내 Chat ID를 확인해 입력하세요.',
+      timezone: '시간대',
+      timezoneDesc: '선택한 시간대의 현지 시간에 맞춰 보내드립니다. 서머타임은 자동으로 반영됩니다.',
+      timezoneDevice: '이 기기',
     },
     history: {
       title: '열람 기록',
@@ -1087,6 +1090,9 @@ export const translations = {
       proChannelNotice: 'PRO-only channel.',
       telegramChatId: 'Chat ID',
       telegramHelp: 'Start the bot in Telegram, then message @userinfobot to get your Chat ID and enter it here.',
+      timezone: 'Time zone',
+      timezoneDesc: 'We send at the local time of the zone you choose. Daylight saving time is applied automatically.',
+      timezoneDevice: 'This device',
     },
     history: {
       title: 'History',
@@ -1992,6 +1998,9 @@ export const translations = {
       proChannelNotice: '仅限 PRO 的渠道。',
       telegramChatId: 'Chat ID',
       telegramHelp: '在 Telegram 中对机器人发送 /start，再向 @userinfobot 发消息获取 Chat ID 并填入。',
+      timezone: '时区',
+      timezoneDesc: '我们会按所选时区的当地时间发送，夏令时会自动调整。',
+      timezoneDevice: '本设备',
     },
     history: {
       title: '历史记录',
@@ -2894,6 +2903,9 @@ export const translations = {
       proChannelNotice: 'PRO限定チャンネルです。',
       telegramChatId: 'Chat ID',
       telegramHelp: 'Telegramでボットに /start 後、@userinfobot にメッセージを送って Chat ID を確認し入力してください。',
+      timezone: 'タイムゾーン',
+      timezoneDesc: '選択したタイムゾーンの現地時刻に合わせてお届けします。夏時間は自動で反映されます。',
+      timezoneDevice: 'この端末',
     },
     history: {
       title: '履歴',

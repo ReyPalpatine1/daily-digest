@@ -1,6 +1,7 @@
 // 텔레그램 발송. 이메일(mailer.ts)과 완전히 분리된 새 파일.
 // Cloudflare Workers 호환을 위해 모든 process.env 는 함수 내부에서 lazy 로 읽는다.
 
+import { DEFAULT_TIME_ZONE } from './time'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SummaryResult } from './gemini'
 import { VideoItem } from './youtube'
@@ -195,11 +196,13 @@ export async function sendDigestTelegram(
   userId: string | null = null,
   // email_logs에 남길 타입. 기본 'digest'(정기 발송).
   // 'preview'=가입 직후 미리보기, 'admin'=관리자 수동 실행 — 둘 다 정기 발송 중복 판정에서 빠진다.
-  logType: TelegramLogType = 'digest'
+  logType: TelegramLogType = 'digest',
+  // 날짜·시각 표기에 쓸 회원 시간대
+  timeZone: string = DEFAULT_TIME_ZONE
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   const date = new Date().toLocaleDateString(dateLocaleByEmailLocale[lc], {
-    timeZone: 'Asia/Seoul',
+    timeZone,
     year: 'numeric',
     month: 'long',
     day: 'numeric',
@@ -233,11 +236,13 @@ export async function sendBreakingTelegram(
   userName: string,
   item: DigestItem,
   locale: string | null = 'ko',
-  userId: string | null = null
+  userId: string | null = null,
+  // 날짜·시각 표기에 쓸 회원 시간대
+  timeZone: string = DEFAULT_TIME_ZONE
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   const published = new Date(item.video.publishedAt).toLocaleString(dateLocaleByEmailLocale[lc], {
-    timeZone: 'Asia/Seoul',
+    timeZone,
     month: 'long',
     day: 'numeric',
     hour: '2-digit',

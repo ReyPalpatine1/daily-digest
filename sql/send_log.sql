@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS send_log (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES profiles(id),
   type TEXT NOT NULL,                       -- 'scheduled' | 'breaking' | 'manual'
-  send_date DATE,                           -- 정각용 (KST 날짜, dateKey)
+  send_date DATE,                           -- 정각용 (회원 시간대의 날짜, dateKey — timezone 컬럼은 add_user_timezone.sql)
   video_id TEXT,                            -- 속보용
   status TEXT NOT NULL DEFAULT 'sending',   -- 'sending' | 'sent' | 'failed'
   started_at TIMESTAMPTZ DEFAULT now(),

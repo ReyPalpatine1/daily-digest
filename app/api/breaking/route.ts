@@ -8,7 +8,7 @@ import { syncUserPlan } from '@/lib/plan-sync'
 import { getRecentPoolVideos, getSummary, summarizeNow, matchesKeyword } from '@/lib/video-pool'
 import type { Locale } from '@/lib/i18n/translations'
 import { tryStartBreaking, markBreakingSent, markBreakingFailed } from '@/lib/send-guard'
-import { nowUtc, startOfDayUtc } from '@/lib/time'
+import { nowUtc, startOfDayUtc, resolveTimeZone } from '@/lib/time'
 import { isCronRequest, getAuthedUser, isAdminEmail } from '@/lib/route-auth'
 
 // Cloudflare Workers는 모듈 로드 시점엔 process.env가 비어 있고 "요청 처리 시점"에
@@ -168,8 +168,8 @@ async function runBreaking(userId: string): Promise<{ status: number; body: any 
       return { status: 200, body: { message: '채널 없음(channel_id)' } }
     }
 
-    // 감지 윈도우: 당일(KST) 전체 + 자정 직후엔 전날 막판 6시간도 보강 (놓친 속보 방지)
-    const todayStart = startOfDayUtc('Asia/Seoul')
+    // 감지 윈도우: 당일(회원 시간대) 전체 + 자정 직후엔 전날 막판 6시간도 보강 (놓친 속보 방지)
+    const todayStart = startOfDayUtc(resolveTimeZone(settings.timezone))
     const sixHoursAgo = new Date(nowUtc().getTime() - 6 * 3600_000)
     const since = todayStart < sixHoursAgo ? todayStart : sixHoursAgo
 

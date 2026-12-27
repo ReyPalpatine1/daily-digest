@@ -2,14 +2,30 @@
 //
 // 기본 원칙:
 //   - 저장/계산: UTC (Date 객체는 항상 UTC 시점을 나타냄)
-//   - 표시: KST(기본) 또는 사용자 타임존
-//   - 지금은 한국 사용자만 → 기본값 'Asia/Seoul'
-//   - 글로벌 진출 시 timeZone 파라미터만 사용자별 값으로 넘기면 됨
+//   - 발송 판정·표시: 회원의 시간대(settings.timezone). 결제·관리자 화면은 KST(기본값)
+//   - DB에서 읽은 시간대는 반드시 resolveTimeZone을 거쳐 쓴다(잘못된 값이면 Intl이 예외를 던진다)
 //
 // 주의: 한국(KST)은 DST(서머타임)가 없어 항상 UTC+9 고정이지만,
-//       아래 함수들은 Intl 기반이라 DST가 있는 타임존에서도 (거의) 정확히 동작한다.
+//       아래 함수들은 Intl 기반이라 DST가 있는 타임존에서도 정확히 동작한다.
 
-const KST = 'Asia/Seoul'
+export const DEFAULT_TIME_ZONE = 'Asia/Seoul'
+const KST = DEFAULT_TIME_ZONE
+
+export function isValidTimeZone(timeZone: unknown): timeZone is string {
+  if (typeof timeZone !== 'string' || !timeZone) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// settings.timezone → 쓸 수 있는 시간대. 비어 있거나 알 수 없는 값이면 KST.
+// settings는 회원이 직접 쓸 수 있는 행이라, 거르지 않으면 한 명의 잘못된 값이 cron 전체를 멈춘다.
+export function resolveTimeZone(timeZone: unknown): string {
+  return isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE
+}
 
 // 타임존의 벽시계 시각 구성요소
 export type ZonedParts = {
@@ -55,30 +71,29 @@ export function toZoned(utc: Date, timeZone = KST): ZonedParts {
   }
 }
 
+function wallClockMs(p: ZonedParts): number {
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
+}
+
+// 해당 시점의 UTC 오프셋(ms). 예: KST → +9시간
+export function timeZoneOffsetMs(utc: Date, timeZone = KST): number {
+  const wholeSeconds = Math.floor(utc.getTime() / 1000) * 1000
+  return wallClockMs(toZoned(utc, timeZone)) - wholeSeconds
+}
+
 // 특정 타임존의 "벽시계 시각"(year/month/day/hour/...)을 UTC 시점으로 변환.
-// 표준적인 추정-보정 기법: 벽시계 값을 일단 UTC로 가정해 instant를 만든 뒤,
-// 그 instant가 해당 타임존에서 어떻게 보이는지로 오프셋을 역산해 보정한다.
-// (고정 오프셋 타임존에선 정확, DST 경계에서도 사실상 정확)
+// 벽시계 값을 UTC로 가정해 오프셋을 구하고, 그 결과 시점의 오프셋으로 한 번 더 확인한다.
+// (한 번만 보정하면 서머타임이 바뀌는 날 시드니 등에서 자정이 1시간 어긋난다)
 export function zonedToUtc(parts: ZonedParts, timeZone = KST): Date {
-  const guess = Date.UTC(
-    parts.year,
-    parts.month - 1,
-    parts.day,
-    parts.hour,
-    parts.minute,
-    parts.second
-  )
-  const back = toZoned(new Date(guess), timeZone)
-  const backMs = Date.UTC(
-    back.year,
-    back.month - 1,
-    back.day,
-    back.hour,
-    back.minute,
-    back.second
-  )
-  const offset = backMs - guess // 해당 타임존의 UTC 오프셋(ms)
-  return new Date(guess - offset)
+  const wall = wallClockMs(parts)
+  const offset1 = timeZoneOffsetMs(new Date(wall), timeZone)
+  const utc1 = wall - offset1
+  const offset2 = timeZoneOffsetMs(new Date(utc1), timeZone)
+  if (offset2 === offset1) return new Date(utc1)
+  const utc2 = wall - offset2
+  if (timeZoneOffsetMs(new Date(utc2), timeZone) === offset2) return new Date(utc2)
+  // 서머타임 시작으로 존재하지 않는 시각(칠레 등은 자정이 없다) → 건너뛴 직후 시점
+  return new Date(Math.max(utc1, utc2))
 }
 
 // 특정 타임존 기준 "오늘 자정(00:00)"을 UTC Date로.
@@ -91,16 +106,36 @@ export function startOfDayUtc(timeZone = KST, baseUtc: Date = new Date()): Date 
   )
 }
 
-// 특정 타임존 기준 "어제 0시 ~ 오늘 0시" 범위를 UTC로.
-// getYesterdayVideos의 publishedAfter/Before 산출용.
-export function yesterdayRangeUtc(
-  timeZone = KST,
-  baseUtc: Date = new Date()
+// 날짜 키("YYYY-MM-DD")의 자정을 UTC Date로.
+export function dateKeyStartUtc(key: string, timeZone = KST): Date {
+  const [year, month, day] = key.split('-').map(Number)
+  return zonedToUtc({ year, month, day, hour: 0, minute: 0, second: 0 }, timeZone)
+}
+
+// 날짜 키에 일수를 더한다. 예: ("2026-03-01", -1) → "2026-02-28"
+export function addDaysToKey(key: string, days: number): string {
+  const [year, month, day] = key.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10)
+}
+
+// 지구상 시간대 차이의 최댓값(UTC-12 ~ UTC+14)
+const MAX_ZONE_SHIFT_MS = 26 * 3600_000
+
+// 발송일(sendDate)의 다이제스트가 다룰 영상 범위 = 현지 "어제 0시 ~ 오늘 0시".
+// 직전 정기 발송 이후 회원이 시간대를 바꿨으면 "어제"의 경계가 움직여 영상이 빠지거나 겹치므로,
+// 직전 발송이 다룬 범위의 끝에서 이어서 시작한다. 시간대가 그대로면 직전 발송은 보지 않는다.
+export function digestRangeUtc(
+  sendDate: string,
+  timeZone: string,
+  lastSent: { sendDate: string; timeZone: string } | null = null
 ): { start: Date; end: Date } {
-  const end = startOfDayUtc(timeZone, baseUtc) // 오늘 0시
-  // 오늘 0시 직전(1초 전)의 날짜로 다시 자정을 구하면 DST에도 안전하게 "어제 0시"가 나온다.
-  const start = startOfDayUtc(timeZone, new Date(end.getTime() - 1000))
-  return { start, end }
+  const end = dateKeyStartUtc(sendDate, timeZone)
+  const start = dateKeyStartUtc(addDaysToKey(sendDate, -1), timeZone)
+  if (!lastSent || lastSent.timeZone === timeZone) return { start, end }
+
+  const covered = dateKeyStartUtc(lastSent.sendDate, lastSent.timeZone).getTime()
+  const from = Math.max(covered, start.getTime() - MAX_ZONE_SHIFT_MS)
+  return { start: new Date(Math.min(from, end.getTime())), end }
 }
 
 // send_time("HH:MM", 사용자 타임존 기준)이 현재 cron 슬롯에 해당하는지 판정.
@@ -143,7 +178,7 @@ export function isSendTimePassed(
 
 // send_time을 지난 지 maxLateMinutes를 "초과"했는지 (당일 기준).
 // 아침 발송분이 cron 폭주로 저녁에 가는 것을 막는 안전장치. true면 너무 늦어 skip.
-// (isSendTimePassed가 이미 true인 상황에서만 의미가 있다 — 둘 다 당일 KST 분 단위 비교)
+// (isSendTimePassed가 이미 true인 상황에서만 의미가 있다 — 둘 다 현지 당일 분 단위 비교)
 export function isTooLateToSend(
   sendTime: string,
   maxLateMinutes: number,
@@ -158,16 +193,6 @@ export function isTooLateToSend(
   const nowMinutes = z.hour * 60 + z.minute
 
   return nowMinutes - sendMinutes > maxLateMinutes
-}
-
-// 표시용: UTC → KST 날짜 문자열 (예: "2026년 6월 7일" / "June 7, 2026")
-export function formatDateKst(utc: Date, locale = 'ko'): string {
-  return new Intl.DateTimeFormat(locale === 'ko' ? 'ko-KR' : 'en-US', {
-    timeZone: KST,
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  }).format(utc)
 }
 
 // 표시용: "N시간 전" 상대 시각.
