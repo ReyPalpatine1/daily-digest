@@ -273,6 +273,8 @@ export default function Dashboard() {
   const [sendTimeStatus, setSendTimeStatus] = useState<'idle' | 'saved'>('idle')
   // 인증 메일을 보내고 확인을 기다리는 새 수신 주소(없으면 null). 확인 전까지 settings.email은 그대로다.
   const [emailVerifying, setEmailVerifying] = useState<string | null>(null)
+  const [emailVerifyDeadline, setEmailVerifyDeadline] = useState(0) // 인증 링크 만료 시각(기기 시계 ms)
+  const [emailVerifyRemaining, setEmailVerifyRemaining] = useState(0) // 카운트다운(초)
   const [telegramLinking, setTelegramLinking] = useState(false) // 코드 발급 fetch 중(버튼 비활성)
   const [linkPending, setLinkPending] = useState(false) // ② 연결 대기 중
   const [telegramRemaining, setTelegramRemaining] = useState(0) // 카운트다운(초)
@@ -541,6 +543,23 @@ export default function Dashboard() {
     }
   }, [settings])
 
+  function startEmailVerify(email: string, secondsLeft: number) {
+    setEmailVerifying(email)
+    setEmailVerifyRemaining(secondsLeft)
+    setEmailVerifyDeadline(Date.now() + secondsLeft * 1000)
+  }
+
+  // 인증 링크의 남은 시간. 0이 되면 만료 안내로 바뀌고 다시 보내기는 계속 쓸 수 있다.
+  useEffect(() => {
+    if (!emailVerifying) return
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((emailVerifyDeadline - Date.now()) / 1000))
+      setEmailVerifyRemaining(remaining)
+      if (remaining <= 0) clearInterval(timer)
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [emailVerifying, emailVerifyDeadline])
+
   // 확인을 기다리는 수신 주소 불러오기. 다른 탭·기기에서 확인하고 돌아오면 바뀐 주소를 다시 읽는다.
   const userId: string | undefined = user?.id
   useEffect(() => {
@@ -549,14 +568,15 @@ export default function Dashboard() {
     async function refresh() {
       const res = await fetch('/api/email-change').catch(() => null)
       if (!res?.ok || cancelled) return
-      const { pending } = await res.json() as { pending: string | null }
+      const { pending } = await res.json() as { pending: { email: string; secondsLeft: number } | null }
       if (cancelled) return
       if (emailVerifying && !pending) {
         const { data } = await supabase.from('settings').select('email').eq('user_id', userId).single()
         if (cancelled) return
         if (data) setSettings(s => (s ? { ...s, email: data.email } : s))
       }
-      setEmailVerifying(pending)
+      if (pending) startEmailVerify(pending.email, pending.secondsLeft)
+      else setEmailVerifying(null)
     }
     if (!emailVerifying) {
       void refresh()
@@ -634,6 +654,9 @@ export default function Dashboard() {
   const currentTimeZone = resolveTimeZone(settings?.timezone)
   const sendTimeChanged = pendingSendTime !== currentSendTime || pendingTimeZone !== currentTimeZone
   const emailChanged = pendingEmail !== currentEmail
+  // 로그인한 Google 계정의 주소는 이미 확인된 주소라 서버가 인증 메일 없이 바로 바꾼다(lib/email-change.ts와 같은 기준).
+  const emailIsLogin = emailChanged && ((user?.identities ?? []) as { provider: string; identity_data?: { email?: string } }[])
+    .some(i => i.provider === 'google' && (i.identity_data?.email ?? '').toLowerCase() === pendingEmail.trim().toLowerCase())
 
   async function saveSendTime() {
     if (!sendTimeChanged) return
@@ -652,13 +675,13 @@ export default function Dashboard() {
       })
       const data = await res.json().catch(() => ({}))
       if (res.ok && data.state === 'pending') {
-        setEmailVerifying(data.email)
+        startEmailVerify(data.email, data.secondsLeft)
         setPendingEmail(currentEmail)
         showPreviewToast(t('schedule.emailVerifySent'))
       } else if (res.ok && data.state === 'changed') {
         setEmailVerifying(null)
         setSettings(s => (s ? { ...s, email: data.email } : s))
-        showPreviewToast(t('common.saved'))
+        showPreviewToast(t('schedule.emailChangedLogin'))
       } else if (data.error === 'invalid_email') {
         showPreviewToast(t('schedule.emailInvalid'))
       } else if (data.error === 'cooldown') {
@@ -2565,15 +2588,25 @@ export default function Dashboard() {
                                   style={emailSave.pending
                                     ? { ...primaryBtn, ...pendingBtnStyle }
                                     : emailChanged ? primaryBtn : disabledBtn}>
-                                  {emailSave.pending ? t('common.processing') : t('schedule.emailVerifySend')}
+                                  {emailSave.pending ? t('common.processing') : t(emailIsLogin ? 'schedule.emailChangeNow' : 'schedule.emailVerifySend')}
                                 </button>
                               </div>
                             </div>
+                            {emailIsLogin && (
+                              <span style={{ fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.6 }}>{t('schedule.emailLoginHint')}</span>
+                            )}
                             {emailVerifying && (
                               <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', background: 'var(--bg-subtle)', borderRadius: 8 }}>
-                                <span style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6, overflowWrap: 'anywhere' }}>
-                                  {t('schedule.emailVerifyPending', { email: emailVerifying })}
-                                </span>
+                                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+                                  <span style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+                                    {t(emailVerifyRemaining > 0 ? 'schedule.emailVerifyPending' : 'schedule.emailVerifyExpired', { email: emailVerifying })}
+                                  </span>
+                                  {emailVerifyRemaining > 0 && (
+                                    <span aria-hidden="true" style={{ fontSize: 13, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                                      {Math.floor(emailVerifyRemaining / 60)}:{String(emailVerifyRemaining % 60).padStart(2, '0')}
+                                    </span>
+                                  )}
+                                </div>
                                 <div style={{ display: 'flex', gap: 8 }}>
                                   <button onClick={() => emailSave.run(() => requestEmailChange(emailVerifying))} disabled={emailSave.pending}
                                     style={{ ...secondaryBtn, ...(emailSave.pending ? pendingBtnStyle : {}) }}>

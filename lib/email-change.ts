@@ -6,7 +6,8 @@ import { createHash, randomBytes } from 'crypto'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 import { sendEmailVerifyEmail } from './mailer'
 
-const LINK_VALID_MINUTES = 60
+// 화면에 남은 시간으로 표시된다. 텔레그램 연결 코드와 같은 10분.
+const LINK_VALID_MINUTES = 10
 const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/
 
@@ -35,7 +36,8 @@ async function cancelPending(client: SupabaseClient, userId: string): Promise<bo
 }
 
 export type EmailChangeResult =
-  | { ok: true; state: 'changed' | 'pending'; email: string }
+  | { ok: true; state: 'changed'; email: string }
+  | { ok: true; state: 'pending'; email: string; secondsLeft: number }
   | { ok: false; error: 'cooldown' | 'daily_limit' | 'recipient_limit'; retryAfter: number }
   | { ok: false; error: 'send_failed' | 'server_error' }
 
@@ -96,13 +98,14 @@ export async function requestEmailChange(
     await cancelPending(client, user.id)
     return { ok: false, error: 'send_failed' }
   }
-  return { ok: true, state: 'pending', email }
+  return { ok: true, state: 'pending', email, secondsLeft: LINK_VALID_MINUTES * 60 }
 }
 
-export async function getPendingEmailChange(userId: string): Promise<string | null> {
+// 남은 시간은 초로 준다(기기 시계가 틀려도 화면 표시가 맞도록).
+export async function getPendingEmailChange(userId: string): Promise<{ email: string; secondsLeft: number } | null> {
   const { data, error } = await serviceClient()
     .from('email_change_requests')
-    .select('new_email')
+    .select('new_email, expires_at')
     .eq('user_id', userId)
     .is('confirmed_at', null)
     .is('canceled_at', null)
@@ -111,7 +114,9 @@ export async function getPendingEmailChange(userId: string): Promise<string | nu
     .limit(1)
     .maybeSingle()
   if (error) console.error('[email-change] 대기 요청 조회 실패:', userId, error.message)
-  return data?.new_email ?? null
+  if (!data) return null
+  const secondsLeft = Math.ceil((new Date(data.expires_at).getTime() - Date.now()) / 1000)
+  return secondsLeft > 0 ? { email: data.new_email, secondsLeft } : null
 }
 
 export function cancelEmailChange(userId: string): Promise<boolean> {

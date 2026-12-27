@@ -3,8 +3,8 @@ import { getAuthedUser } from '@/lib/route-auth'
 import { cancelEmailChange, getPendingEmailChange, normalizeEmail, requestEmailChange } from '@/lib/email-change'
 
 // 수신 이메일 변경 (로그인 필수). 실제 변경은 새 주소로 보낸 링크를 확인할 때 이뤄진다(./confirm).
-// - GET: 인증을 기다리는 새 주소 { pending: string | null }
-// - POST { email }: 인증 메일 발송 { state: 'pending' } 또는, 로그인 계정의 이메일이면 바로 변경 { state: 'changed' }
+// - GET: 인증을 기다리는 새 주소와 링크의 남은 시간 { pending: { email, secondsLeft } | null }
+// - POST { email }: 인증 메일 발송 { state: 'pending', secondsLeft } 또는, 로그인 계정의 이메일이면 바로 변경 { state: 'changed' }
 //   제한 초과는 429 + Retry-After.
 // - DELETE: 대기 중인 변경 취소
 const unauthorized = () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -24,7 +24,10 @@ export async function POST(req: Request) {
   if (!email) return NextResponse.json({ error: 'invalid_email' }, { status: 400 })
 
   const result = await requestEmailChange(user, email)
-  if (result.ok) return NextResponse.json({ success: true, state: result.state, email: result.email })
+  if (result.ok) {
+    const { ok, ...rest } = result
+    return NextResponse.json({ success: ok, ...rest })
+  }
   if ('retryAfter' in result) {
     return NextResponse.json(
       { error: result.error, retryAfter: result.retryAfter },
