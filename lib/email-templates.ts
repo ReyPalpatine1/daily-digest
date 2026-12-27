@@ -525,6 +525,21 @@ export function buildAdConsentNoticeHtml(locale: EmailLocale, kind: 'agree' | 'w
   return shell(adConsentNoticeSubject(locale, kind), locale, inner, footerBlock(locale))
 }
 
+// 수신 이메일 변경 인증 메일. 링크를 열고 확인 버튼을 눌러야 주소가 바뀐다.
+export function buildEmailVerifyHtml(locale: EmailLocale, email: string, confirmUrl: string, validMinutes: number): string {
+  const inner = `
+    <div style="background:#FFFFFF;border-radius:10px;padding:32px 24px;border:1px solid #E5E5E5;text-align:center;">
+      <div style="font-size:20px;font-weight:600;color:#0A0A0A;margin-bottom:8px;">${escapeHtml(et(locale, 'emailVerify.heading'))}</div>
+      <div style="font-size:14px;font-weight:600;color:#0A0A0A;margin-bottom:12px;word-break:break-all;">${escapeHtml(email)}</div>
+      <div style="font-size:13px;color:#71717A;line-height:1.7;margin-bottom:20px;">${escapeHtml(et(locale, 'emailVerify.desc', { minutes: String(validMinutes) }))}</div>
+      <a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:10px 18px;background:#0A0A0A;color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">
+        ${escapeHtml(et(locale, 'emailVerify.cta'))}
+      </a>
+      <div style="font-size:12px;color:#71717A;line-height:1.7;margin-top:20px;">${escapeHtml(et(locale, 'emailVerify.ignore'))}</div>
+    </div>`
+  return shell(et(locale, 'emailVerify.subject'), locale, inner, footerBlock(locale))
+}
+
 // 광고성 정보 수신 동의 2년 재확인 통지 메일(정보통신망법 시행령 제62조의3). 광고·"(광고)" 표기 없음.
 export function buildAdReconfirmHtml(locale: EmailLocale, consentDate: string, unsubscribeUrl: string): string {
   const line = (text: string) => `<div style="font-size:13px;color:#3f3f46;line-height:1.8;">${escapeHtml(text)}</div>`

@@ -4,7 +4,9 @@ import { nowUtc, toZoned, dateKey, isSendTimePassed, isTooLateToSend, resolveTim
 import { tryStartScheduled } from '@/lib/send-guard'
 import { runTrialNotifications } from '@/lib/trial-notify'
 import { runRenewals } from '@/lib/billing-renew'
-import { runAdReconfirmNotices } from '@/lib/ad-consent'
+import { runAdConsentNotices, runAdReconfirmNotices } from '@/lib/ad-consent'
+import { cleanupEmailGuardRecords } from '@/lib/email-quota'
+import { sendAdminEmailVolumeAlerts } from '@/lib/admin-alert'
 
 // Cloudflare Workers는 모듈 로드 시점엔 process.env가 비어 있고 "요청 처리 시점"에
 // 채워진다. 최상단에서 createClient를 호출하면 키가 undefined가 되어
@@ -72,12 +74,17 @@ export async function GET(req: Request) {
     // 자동 갱신 재결제 + 실패 대응(재시도·안내·강등) — 실패해도 다이제스트 발송을 막지 않는다
     try { await runRenewals() } catch (e) { console.error('[cron] 정기 갱신 실패(무시):', e) }
 
+    // 광고성 정보 수신 동의·철회 처리 결과 통지(마지막 상태만), 메일 발송량 상한 알림 — 실패해도 발송을 막지 않는다
+    try { await runAdConsentNotices() } catch (e) { console.error('[cron] 광고 동의 통지 실패(무시):', e) }
+    await sendAdminEmailVolumeAlerts()
+
     // 광고성 정보 수신 동의 2년 재확인 통지 — 하루 1번만: KST 10시대 첫 실행(00~14분)에서만 돈다.
     // (cron이 15분 간격이라 이 창에는 하루 한 번만 들어온다. 그 실행을 놓친 날은 다음 날 처리 —
     //  대상 조건이 "2년 경과 이후"라 하루 늦어도 빠지지 않는다. 중복 발송은 선점 UPDATE가 막는다.)
     // 실패해도 다이제스트 발송을 막지 않는다.
     if (zoned.hour === AD_RECONFIRM_KST_HOUR && zoned.minute < 15) {
       try { await runAdReconfirmNotices() } catch (e) { console.error('[cron] 광고 동의 재확인 통지 실패(무시):', e) }
+      try { await cleanupEmailGuardRecords() } catch (e) { console.error('[cron] 이메일 인증·발송량 기록 정리 실패(무시):', e) }
     }
 
     const { data: allSettings, error } = await supabase

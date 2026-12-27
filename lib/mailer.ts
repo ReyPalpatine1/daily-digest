@@ -19,8 +19,10 @@ import {
   digestSubject,
   formatSubjectDate,
   formatEmailDate,
+  buildEmailVerifyHtml,
 } from './email-templates'
 import { getEmailAdsForUser } from './email-ads'
+import { EmailDailyLimitError, releaseEmailSend, reserveEmailSend, type EmailKind } from './email-quota'
 
 // Cloudflare Email Sending REST API 발송.
 // SMTP(소켓)는 Workers의 global_fetch_strictly_public 제약으로 연결 불가라 HTTPS fetch 사용.
@@ -28,7 +30,9 @@ import { getEmailAdsForUser } from './email-ads'
 const CF_ACCOUNT_ID = 'd0c818cc564e1942b7bd8f65c6c53fcb'
 // headers: 사용자 정의 메일 헤더(Cloudflare Email Service의 허용 목록 헤더만 — List-Unsubscribe 등).
 //   허용되지 않은 헤더가 있으면 Cloudflare가 요청 전체를 거부하므로 함부로 추가하지 말 것.
-async function sendViaCloudflare(opts: { from: string; to: string; subject: string; html: string; text?: string; headers?: Record<string, string> }): Promise<void> {
+// kind: 하루 발송량 집계와 상한 판정에 쓰는 메일 종류(lib/email-quota.ts). 상한이면 EmailDailyLimitError를 던진다.
+async function sendViaCloudflare(kind: EmailKind, opts: { from: string; to: string; subject: string; html: string; text?: string; headers?: Record<string, string> }): Promise<void> {
+  const day = await reserveEmailSend(kind)
   const token = process.env.CF_EMAIL_TOKEN
   const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/email/sending/send`, {
     method: 'POST',
@@ -40,6 +44,7 @@ async function sendViaCloudflare(opts: { from: string; to: string; subject: stri
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
+    await releaseEmailSend(day, kind)
     throw new Error(`Cloudflare email send failed: ${res.status} ${body.slice(0, 300)}`)
   }
 }
@@ -70,8 +75,9 @@ const supabase: SupabaseClient = new Proxy({} as SupabaseClient, {
 // type='digest'만 센다)에 섞이지 않도록 별도 타입으로 기록한다.
 // 'preview'는 가입 직후 1회 미리보기, 'admin'은 관리자 수동 실행 — 둘 다 정기 발송
 // 중복 판정(hasDigestSentToday가 type='digest'만 셈)에서 빠져야 그날 정기 발송이 살아남는다.
-// 'ad_consent'=광고성 정보 수신 동의·철회 처리 결과 통지, 'ad_reconfirm'=2년 재확인 통지.
-export type EmailLogType = 'digest' | 'breaking' | 'error' | 'welcome' | 'preview' | 'admin' | 'ad_consent' | 'ad_reconfirm'
+// 'ad_consent'=광고성 정보 수신 동의·철회 처리 결과 통지, 'ad_reconfirm'=2년 재확인 통지,
+// 'email_verify'=수신 이메일 변경 인증.
+export type EmailLogType = 'digest' | 'breaking' | 'error' | 'welcome' | 'preview' | 'admin' | 'ad_consent' | 'ad_reconfirm' | 'email_verify'
 
 // 발송 결과를 email_logs에 기록. 실패해도 메일 발송 흐름을 막지 않음.
 async function logEmailResult(
@@ -79,15 +85,17 @@ async function logEmailResult(
   email: string,
   type: EmailLogType,
   success: boolean,
-  errorMessage?: string
+  error?: unknown
 ): Promise<void> {
+  // 하루 상한 때문에 보내지 않은 것은 발송 실패가 아니다(집계는 email_send_daily.blocked에 있다).
+  if (error instanceof EmailDailyLimitError) return
   try {
     await supabase.from('email_logs').insert({
       user_id: userId,
       email,
       type,
       status: success ? 'success' : 'failed',
-      error_message: errorMessage ?? null,
+      error_message: error === undefined ? null : String(error),
     })
   } catch (e) {
     console.error('이메일 로그 기록 실패:', e)
@@ -138,7 +146,7 @@ export async function sendDigestEmail(
   const ads = await getEmailAdsForUser(userId)
 
   try {
-    await sendViaCloudflare({
+    await sendViaCloudflare(logType, {
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: digestSubject(lc, subjectDate, !!ads),
@@ -153,7 +161,7 @@ export async function sendDigestEmail(
     })
     await logEmailResult(userId, to, logType, true)
   } catch (e) {
-    await logEmailResult(userId, to, logType, false, String(e))
+    await logEmailResult(userId, to, logType, false, e)
     throw e
   }
 }
@@ -189,7 +197,7 @@ export async function sendEmptyDigestEmail(
   `
 
   try {
-    await sendViaCloudflare({
+    await sendViaCloudflare(logType, {
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: et(lc, 'digest.emptySubject', { date }),
@@ -197,7 +205,7 @@ export async function sendEmptyDigestEmail(
     })
     await logEmailResult(userId, to, logType, true)
   } catch (e) {
-    await logEmailResult(userId, to, logType, false, String(e))
+    await logEmailResult(userId, to, logType, false, e)
     throw e
   }
 }
@@ -213,7 +221,7 @@ export async function sendBreakingAlert(
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   try {
-    await sendViaCloudflare({
+    await sendViaCloudflare('breaking', {
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: et(lc, 'breaking.subject', { title: item.video.title }),
@@ -221,7 +229,7 @@ export async function sendBreakingAlert(
     })
     await logEmailResult(userId, to, 'breaking', true)
   } catch (e) {
-    await logEmailResult(userId, to, 'breaking', false, String(e))
+    await logEmailResult(userId, to, 'breaking', false, e)
     throw e
   }
 }
@@ -231,7 +239,7 @@ export async function sendWelcomeEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('welcome', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'welcome.subject'),
@@ -246,7 +254,7 @@ export async function sendTrialEndingEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('notice', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'trialEnding.subject'),
@@ -260,7 +268,7 @@ export async function sendTrialEndedEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('notice', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'trialEnded.subject'),
@@ -275,7 +283,7 @@ export async function sendPassEndingEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('notice', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'passEnding.subject'),
@@ -289,7 +297,7 @@ export async function sendPassEndedEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('notice', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'passEnded.subject'),
@@ -303,7 +311,7 @@ export async function sendRenewFailedEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('notice', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'renewFailed.subject'),
@@ -317,7 +325,7 @@ export async function sendSubEndedEmail(
   locale: string | null = 'ko'
 ): Promise<void> {
   const lc = normalizeLocale(locale)
-  await sendViaCloudflare({
+  await sendViaCloudflare('notice', {
     from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
     to,
     subject: et(lc, 'subEnded.subject'),
@@ -428,7 +436,7 @@ export async function sendAdminBulkErrorEmail(
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
   for (const to of recipients) {
     try {
-      await sendViaCloudflare({ ...mail, to })
+      await sendViaCloudflare('admin_alert', { ...mail, to })
     } catch (e) {
       console.error(`관리자 오류 알림 메일 발송 실패 (${to}):`, e)
     }
@@ -501,7 +509,7 @@ export async function sendAdminFeedbackEmail(feedback: {
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
   for (const to of recipients) {
     try {
-      await sendViaCloudflare({ ...mail, to })
+      await sendViaCloudflare('admin_alert', { ...mail, to })
     } catch (e) {
       console.error(`관리자 피드백 알림 메일 발송 실패 (${to}):`, e)
     }
@@ -574,7 +582,7 @@ export async function sendAdminShareReportEmail(report: {
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
   for (const to of recipients) {
     try {
-      await sendViaCloudflare({ ...mail, to })
+      await sendViaCloudflare('admin_alert', { ...mail, to })
     } catch (e) {
       console.error(`관리자 공유 신고 알림 메일 발송 실패 (${to}):`, e)
     }
@@ -622,7 +630,7 @@ export async function sendAdminBillingIssueEmail(
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
   for (const to of recipients) {
     try {
-      await sendViaCloudflare({ ...mail, to })
+      await sendViaCloudflare('admin_alert', { ...mail, to })
     } catch (e) {
       console.error(`관리자 결제 이상 알림 메일 발송 실패 (${to}):`, e)
     }
@@ -662,7 +670,7 @@ export async function sendAdminServiceIssueEmail(
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
   for (const to of recipients) {
     try {
-      await sendViaCloudflare({ ...mail, to })
+      await sendViaCloudflare('admin_alert', { ...mail, to })
     } catch (e) {
       console.error(`관리자 서비스 장애 알림 메일 발송 실패 (${to}):`, e)
     }
@@ -701,7 +709,7 @@ export async function sendAdminNewErrorsEmail(count: number): Promise<void> {
   // Cloudflare API는 단일 수신자 기준 — 수신자별 개별 발송, 하나 실패가 나머지를 막지 않게.
   for (const to of recipients) {
     try {
-      await sendViaCloudflare({ ...mail, to })
+      await sendViaCloudflare('admin_alert', { ...mail, to })
     } catch (e) {
       console.error(`관리자 신규 오류 알림 메일 발송 실패 (${to}):`, e)
     }
@@ -718,7 +726,7 @@ export async function sendAdConsentNoticeEmail(
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   try {
-    await sendViaCloudflare({
+    await sendViaCloudflare('ad_consent', {
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: adConsentNoticeSubject(lc, kind),
@@ -726,7 +734,7 @@ export async function sendAdConsentNoticeEmail(
     })
     await logEmailResult(userId, to, 'ad_consent', true)
   } catch (e) {
-    await logEmailResult(userId, to, 'ad_consent', false, String(e))
+    await logEmailResult(userId, to, 'ad_consent', false, e)
     throw e
   }
 }
@@ -741,7 +749,7 @@ export async function sendAdReconfirmEmail(
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   try {
-    await sendViaCloudflare({
+    await sendViaCloudflare('ad_reconfirm', {
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: et(lc, 'adReconfirm.subject'),
@@ -749,7 +757,30 @@ export async function sendAdReconfirmEmail(
     })
     await logEmailResult(userId, to, 'ad_reconfirm', true)
   } catch (e) {
-    await logEmailResult(userId, to, 'ad_reconfirm', false, String(e))
+    await logEmailResult(userId, to, 'ad_reconfirm', false, e)
+    throw e
+  }
+}
+
+// 수신 이메일 변경 인증 메일. 새 주소로 보낸다. email_logs 'email_verify'.
+export async function sendEmailVerifyEmail(
+  to: string,
+  confirmUrl: string,
+  validMinutes: number,
+  locale: string | null = 'ko',
+  userId: string | null = null
+): Promise<void> {
+  const lc = normalizeLocale(locale)
+  try {
+    await sendViaCloudflare('email_verify', {
+      from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
+      to,
+      subject: et(lc, 'emailVerify.subject'),
+      html: buildEmailVerifyHtml(lc, to, confirmUrl, validMinutes),
+    })
+    await logEmailResult(userId, to, 'email_verify', true)
+  } catch (e) {
+    await logEmailResult(userId, to, 'email_verify', false, e)
     throw e
   }
 }

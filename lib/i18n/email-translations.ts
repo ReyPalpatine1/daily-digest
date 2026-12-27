@@ -133,6 +133,13 @@ export const emailTranslations = {
       withdrawChannelNote: "광고 동의로 추가된 채널이 있다면 비활성화되었으며, 다시 동의하면 활성화됩니다.",
       settingsNote: "설정은 서비스 내 설정 화면에서 언제든 바꿀 수 있습니다.",
     },
+    emailVerify: {
+      subject: "[Daily Video Digest] 수신 이메일을 확인해 주세요",
+      heading: "수신 이메일을 확인해 주세요",
+      desc: "이 주소로 요약 메일을 받으려면 아래 버튼을 눌러 주세요. 링크는 {minutes}분 동안 사용할 수 있습니다.",
+      cta: "이메일 확인하기",
+      ignore: "직접 요청하지 않으셨다면 이 메일을 무시해 주세요. 아무것도 바뀌지 않습니다.",
+    },
     adReconfirm: {
       subject: "[Daily Video Digest] 광고성 정보 수신 동의 여부 확인 안내",
       intro: "회원님은 {consentDate}에 Daily Video Digest의 광고성 정보 수신에 동의하셨습니다. 관련 법령에 따라 2년마다 수신 동의 여부를 안내해 드립니다.",
@@ -267,6 +274,13 @@ export const emailTranslations = {
       actionWithdraw: "- Action: Withdrawal of consent to receive advertising information",
       withdrawChannelNote: "If you added a channel through your ad consent, it has been deactivated and will be reactivated if you consent again.",
       settingsNote: "You can change this anytime in Settings.",
+    },
+    emailVerify: {
+      subject: "[Daily Video Digest] Confirm your email address",
+      heading: "Confirm your email address",
+      desc: "To receive summary emails at this address, press the button below. The link works for {minutes} minutes.",
+      cta: "Confirm email",
+      ignore: "If you did not request this, ignore this email. Nothing will change.",
     },
     adReconfirm: {
       subject: "[Daily Video Digest] Confirmation of your advertising consent",
@@ -403,6 +417,13 @@ export const emailTranslations = {
       withdrawChannelNote: "如有因同意广告而额外订阅的频道，该频道已被停用，重新同意后将恢复启用。",
       settingsNote: "您可随时在服务内的设置页面更改。",
     },
+    emailVerify: {
+      subject: "[Daily Video Digest] 请确认接收邮箱",
+      heading: "请确认接收邮箱",
+      desc: "如需在此邮箱接收摘要邮件，请点击下方按钮。链接在 {minutes} 分钟内有效。",
+      cta: "确认邮箱",
+      ignore: "如果不是您本人的请求，请忽略此邮件，不会有任何更改。",
+    },
     adReconfirm: {
       subject: "[Daily Video Digest] 广告性信息接收同意状态确认通知",
       intro: "您已于{consentDate}同意接收 Daily Video Digest 的广告性信息。根据相关法律规定，我们每两年向您确认一次接收同意状态。",
@@ -537,6 +558,13 @@ export const emailTranslations = {
       actionWithdraw: "- 処理内容：広告性情報の受信拒否",
       withdrawChannelNote: "広告への同意により追加したチャンネルがある場合は無効化されました。再度同意すると有効化されます。",
       settingsNote: "設定はサービス内の設定画面からいつでも変更できます。",
+    },
+    emailVerify: {
+      subject: "[Daily Video Digest] 受信メールアドレスをご確認ください",
+      heading: "受信メールアドレスをご確認ください",
+      desc: "このアドレスで要約メールを受け取るには、下のボタンを押してください。リンクは{minutes}分間有効です。",
+      cta: "メールアドレスを確認する",
+      ignore: "お心当たりがない場合は、このメールを無視してください。何も変更されません。",
     },
     adReconfirm: {
       subject: "[Daily Video Digest] 広告性情報の受信同意状況のご案内",

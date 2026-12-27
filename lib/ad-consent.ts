@@ -39,7 +39,7 @@ async function recipientOf(client: SupabaseClient, userId: string, fallbackEmail
 }
 
 // 동의 상태가 실제로 바뀐 뒤의 후속 처리: 무료 회원 채널 한도 재적용(철회=초과분 비활성,
-// 재동의=같은 순서로 재활성화) + 처리 결과 통지 메일. 메일 실패는 로그만 남긴다.
+// 재동의=같은 순서로 재활성화) + 처리 결과 통지 예약. 통지 실패는 로그만 남긴다.
 export async function afterAdConsentChanged(
   client: SupabaseClient,
   userId: string,
@@ -64,6 +64,14 @@ export async function afterAdConsentChanged(
   }
 
   const { to, locale } = await recipientOf(client, userId, (profile?.email as string | null) ?? null)
+  // 통지는 바로 보내지 않고 회원당 한 건으로 예약한다. 짧은 시간에 여러 번 바꾸면 마지막 상태만 통지된다.
+  const { error: queueError } = await client
+    .from('ad_consent_notices')
+    .upsert({ user_id: userId, consent, processed_at: processedAt.toISOString(), pending: true }, { onConflict: 'user_id' })
+  if (!queueError) return { deactivatedChannels, locale }
+
+  // 예약하지 못하면 통지가 빠지지 않도록 바로 보낸다.
+  console.error(`[${logTag}] 통지 예약 실패, 바로 발송:`, userId, queueError.message)
   if (!to) {
     console.error(`[${logTag}] 통지 메일 수신 주소 없음:`, userId)
   } else {
@@ -120,6 +128,64 @@ export async function setAdConsent(userId: string, consent: boolean, logTag: str
   console.log(`[${logTag}] 광고 수신 ${consent ? '동의' : '철회'}:`, userId)
   const { deactivatedChannels, locale } = await afterAdConsentChanged(client, userId, consent, now, logTag)
   return { ok: true, changed: true, adConsent: consent, processedAt: nowIso, deactivatedChannels, locale }
+}
+
+// 마지막 변경 뒤 이만큼 더 바뀌지 않으면 통지한다.
+const NOTICE_SETTLE_MS = 10 * 60 * 1000
+// 같은 회원에게 통지하는 최소 간격. 통지 기한은 처리일부터 14일이다(정보통신망법 시행령 제62조의2).
+const NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000
+const NOTICE_BATCH = 50
+
+// 예약된 동의·철회 처리 결과 통지를 보낸다 — /api/cron(15분마다)에서 호출한다.
+export async function runAdConsentNotices(): Promise<void> {
+  const client = serviceClient()
+  const now = Date.now()
+  const lastSentBefore = new Date(now - NOTICE_INTERVAL_MS).toISOString()
+  const { data: rows, error } = await client
+    .from('ad_consent_notices')
+    .select('user_id, consent, processed_at, last_sent_at')
+    .eq('pending', true)
+    .lte('processed_at', new Date(now - NOTICE_SETTLE_MS).toISOString())
+    .or(`last_sent_at.is.null,last_sent_at.lte."${lastSentBefore}"`)
+    .order('processed_at')
+    .limit(NOTICE_BATCH)
+  if (error) {
+    console.error('[ad-consent] 통지 대상 조회 실패:', error.message)
+    return
+  }
+
+  for (const row of rows ?? []) {
+    // 선점: 조회한 상태 그대로일 때만(동시 실행 시 한 번만 발송, 그사이 다시 바꿨으면 다음 실행에서).
+    const { data: claimed, error: claimError } = await client
+      .from('ad_consent_notices')
+      .update({ pending: false, last_sent_at: new Date().toISOString() })
+      .eq('user_id', row.user_id)
+      .eq('processed_at', row.processed_at)
+      .eq('pending', true)
+      .select('user_id')
+    if (claimError) {
+      console.error('[ad-consent] 통지 선점 실패:', row.user_id, claimError.message)
+      continue
+    }
+    if (!claimed?.length) continue
+
+    try {
+      const { data: profile } = await client.from('profiles').select('email').eq('id', row.user_id).maybeSingle()
+      const { to, locale } = await recipientOf(client, row.user_id, (profile?.email as string | null) ?? null)
+      if (!to) throw new Error('수신 주소 없음')
+      await sendAdConsentNoticeEmail(to, row.consent ? 'agree' : 'withdraw', new Date(row.processed_at), locale, row.user_id)
+    } catch (e) {
+      console.error('[ad-consent] 처리 결과 통지 메일 실패(다음 실행에서 재시도):', row.user_id, e instanceof Error ? e.message : e)
+      // 발송하는 사이 다시 바꿨으면 그 예약이 이미 있으므로 이번 건은 되돌리지 않는다.
+      const { error: releaseError } = await client
+        .from('ad_consent_notices')
+        .update({ pending: true, last_sent_at: row.last_sent_at })
+        .eq('user_id', row.user_id)
+        .eq('processed_at', row.processed_at)
+        .eq('pending', false)
+      if (releaseError) console.error('[ad-consent] 통지 되돌리기 실패:', row.user_id, releaseError.message)
+    }
+  }
 }
 
 const TWO_YEARS_MS = 2 * 365.2425 * 24 * 60 * 60 * 1000
