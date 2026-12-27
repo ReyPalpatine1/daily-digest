@@ -6,6 +6,7 @@
 
 // @ts-ignore `.open-next/worker.js`는 빌드(opennextjs-cloudflare build) 시점에 생성된다.
 import { default as handler } from "./.open-next/worker.js";
+import { canonicalRedirect } from "./lib/canonical-host";
 
 // OpenNext가 전역 선언한 빈 CloudflareEnv 인터페이스에 cron에 필요한 변수만 보강(추가적·안전).
 // (전체 wrangler types 생성본은 런타임 타입으로 전역 Response.json() 등을 unknown으로 덮어써
@@ -21,7 +22,12 @@ declare global {
 const BASE_URL = "https://dailyvideodigest.com";
 
 export default {
-  fetch: handler.fetch,
+  async fetch(request: Request, env: CloudflareEnv, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
+    const canonical = canonicalRedirect(request.url, BASE_URL);
+    if (canonical) return Response.redirect(canonical, 308);
+
+    return handler.fetch(request, env, ctx);
+  },
 
   // Cron Triggers 진입점. 기존 GitHub Actions와 동일:
   // 1) /api/collect(공유 풀 수집) 완료 대기 → 2) /api/cron(정각 발송).
