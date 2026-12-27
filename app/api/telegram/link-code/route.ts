@@ -35,6 +35,11 @@ export async function POST() {
     return NextResponse.json({ error: 'Telegram bot is not configured' }, { status: 500 })
   }
 
+  if (!secret) {
+    console.error('[telegram/link-code] 연결 코드 서명 시크릿 없음')
+    return NextResponse.json({ error: 'Telegram bot is not configured' }, { status: 500 })
+  }
+
   const code = buildLinkCode(user.id, secret)
   const deepLink = `https://t.me/${botUsername}?start=${code}`
 

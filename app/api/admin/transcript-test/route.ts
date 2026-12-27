@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { YoutubeTranscript } from 'youtube-transcript'
+import { isCronRequest } from '@/lib/route-auth'
 
 export async function GET(req: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET
-  const { searchParams } = new URL(req.url)
-
-  if (!cronSecret || searchParams.get('secret') !== cronSecret) {
+  // 시크릿은 헤더(Authorization: Bearer)로만 받는다 — 주소에 넣으면 요청 로그에 원문이 남는다.
+  if (!isCronRequest(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const videoId = searchParams.get('videoId') ?? 'dQw4w9WgXcQ'
+  const videoId = new URL(req.url).searchParams.get('videoId') ?? 'dQw4w9WgXcQ'
+  if (!/^[\w-]{11}$/.test(videoId)) {
+    return NextResponse.json({ error: 'invalid_video_id' }, { status: 400 })
+  }
 
   // 1) youtube-transcript 시도
   let transcriptResult: object

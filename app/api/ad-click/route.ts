@@ -21,7 +21,7 @@ export async function GET(request: Request) {
 
   // dest 값이 PARTNER_LINKS에 존재하면 그 링크로, 없으면 기존 동작.
   const destParam = searchParams.get('dest')
-  const destKey = destParam && destParam in PARTNER_LINKS ? destParam : null
+  const destKey = destParam && Object.hasOwn(PARTNER_LINKS, destParam) ? destParam : null
 
   // 메일 보안 스캐너가 링크를 사전 클릭해 집계를 오염시키므로,
   // 봇으로 보이면 기록은 하되 is_bot=true로 구분한다.

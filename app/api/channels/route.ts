@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import { createClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { normalizeChannelUrl } from '@/lib/channel-url'
 import { resolveChannel, channelTitleById, canonicalChannelUrl } from '@/lib/youtube'
@@ -56,11 +57,26 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 })
   }
-  const url = (body.url ?? '').trim()
+  const url = typeof body?.url === 'string' ? body.url.trim() : ''
   // 별칭은 선택 — 비어 있으면 주소 해석 때 받은 채널 제목을 쓴다.
-  const aliasInput = (body.alias ?? '').trim()
-  if (!url) {
+  const aliasInput = typeof body?.alias === 'string' ? body.alias.trim().slice(0, 100) : ''
+  const emoji = typeof body?.emoji === 'string' && body.emoji ? body.emoji.slice(0, 16) : '📺'
+  const categoryId = typeof body?.category_id === 'string' && body.category_id ? body.category_id : null
+  if (!url || url.length > 500) {
     return NextResponse.json({ error: 'url이 필요합니다' }, { status: 400 })
+  }
+
+  // 남의 카테고리에 채널을 붙이지 못하게 한다(아래 저장은 서비스 권한이라 여기서 확인한다).
+  if (categoryId) {
+    const { data: category } = await supabase
+      .from('categories')
+      .select('id')
+      .eq('id', categoryId)
+      .eq('user_id', user.id)
+      .maybeSingle()
+    if (!category) {
+      return NextResponse.json({ error: 'invalid_category' }, { status: 400 })
+    }
   }
 
   // === 기존 채널 조회 (중복 체크 + 개수 제한에 함께 사용) ===
@@ -130,23 +146,27 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'invalid_channel_url' }, { status: 400 })
   }
 
-  // === 채널 추가 (RLS 적용된 사용자 컨텍스트로 삽입) ===
-  const { data: inserted, error: insertError } = await supabase
+  // === 채널 추가 (서비스 권한으로 삽입) ===
+  // 회원이 DB에 직접 넣으면 위의 채널 수 제한을 건너뛰므로, 회원 권한의 INSERT는 막고
+  // (sql/security_hardening_2.sql) 추가는 이 경로로만 한다.
+  const serviceClient = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_KEY!)
+  const { data: inserted, error: insertError } = await serviceClient
     .from('channels')
     .insert({
       user_id: user.id,
       url: canonicalUrl,
       channel_id: channelId,
       alias,
-      emoji: body.emoji ?? '📺',
-      category_id: body.category_id || null,
+      emoji,
+      category_id: categoryId,
       is_active: true,
     })
     .select()
     .single()
 
   if (insertError) {
-    return NextResponse.json({ error: insertError.message }, { status: 500 })
+    console.error('[channels] 채널 저장 실패:', user.id, insertError.message)
+    return NextResponse.json({ error: 'server_error' }, { status: 500 })
   }
 
   return NextResponse.json({ success: true, channel: inserted })

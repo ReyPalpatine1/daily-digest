@@ -49,7 +49,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'userId required' }, { status: 400 })
   }
 
-  // 인증 — cron(CRON_SECRET Bearer)이 아니면 세션 사용자 본인(또는 관리자)만 허용.
+  // 인증 — cron(CRON_SECRET Bearer)이 아니면 관리자 세션만 허용.
   // breaking에는 trigger 필드가 없으므로 헤더 유무로 cron/사용자 호출을 구분한다.
   if (!isCronRequest(req)) {
     const user = await getAuthedUser()
@@ -57,8 +57,8 @@ export async function POST(req: Request) {
       console.warn(`🚫 [breaking] 미인증 호출 → 401 (userId=${userId})`)
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    if (user.id !== userId && !isAdminEmail(user.email)) {
-      console.warn(`🚫 [breaking] 타인 userId 호출 시도 → 403 (caller=${user.id}, target=${userId})`)
+    if (!isAdminEmail(user.email)) {
+      console.warn(`🚫 [breaking] 관리자가 아닌 호출 시도 → 403 (caller=${user.id}, target=${userId})`)
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
   }

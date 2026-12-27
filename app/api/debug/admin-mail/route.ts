@@ -1,17 +1,8 @@
 import { NextResponse } from 'next/server'
 import { resolveAdminRecipients, sendAdminBulkErrorEmail } from '@/lib/mailer'
+import { isCronRequest } from '@/lib/route-auth'
 
 export const maxDuration = 30
-
-function isAuthorized(req: Request): boolean {
-  const expected = process.env.CRON_SECRET
-  if (!expected) return false
-  const headerAuth = req.headers.get('authorization')
-  if (headerAuth === `Bearer ${expected}`) return true
-  const url = new URL(req.url)
-  const queryToken = url.searchParams.get('token')
-  return queryToken === expected
-}
 
 function maskEmail(email: string): string {
   const trimmed = email.trim()
@@ -32,8 +23,9 @@ function maskList(raw: string | undefined): string | null {
     .join(', ')
 }
 
+// 시크릿은 헤더(Authorization: Bearer)로만 받는다 — 주소에 넣으면 요청 로그에 원문이 남는다.
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isCronRequest(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -55,7 +47,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isCronRequest(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
