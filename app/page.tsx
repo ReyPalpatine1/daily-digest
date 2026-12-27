@@ -6,6 +6,7 @@ import { Mail } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import LogoMark from '@/components/LogoMark'
+import LanguageButton from '@/components/LanguageButton'
 import { captureSignupRef } from '@/lib/signup-ref'
 
 // 전화번호 조각 (스팸 수집기 방어: 완성 문자열을 소스·초기 DOM에 두지 않음)
@@ -92,25 +93,29 @@ export default function Home() {
             }}><LogoMark size={17} /></div>
             <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: -0.2 }}>Daily Video Digest</span>
           </div>
-          <button
-            onClick={loginWithGoogle}
-            onTouchEnd={(e) => { e.preventDefault(); loginWithGoogle() }}
-            style={{
-              padding: '8px 16px',
-              borderRadius: 8,
-              border: 'none',
-              background: 'var(--accent)',
-              color: 'var(--bg-primary)',
-              cursor: 'pointer',
-              fontSize: 13.5,
-              fontWeight: 500,
-              fontFamily: 'inherit',
-            }}
-            onMouseEnter={e => (e.currentTarget.style.opacity = '0.85')}
-            onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
-          >
-            {t('landing.loginShort')}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <LanguageButton compact={isMobile} />
+            <button
+              onClick={loginWithGoogle}
+              onTouchEnd={(e) => { e.preventDefault(); loginWithGoogle() }}
+              style={{
+                whiteSpace: 'nowrap',
+                padding: '8px 16px',
+                borderRadius: 8,
+                border: 'none',
+                background: 'var(--accent)',
+                color: 'var(--bg-primary)',
+                cursor: 'pointer',
+                fontSize: 13.5,
+                fontWeight: 500,
+                fontFamily: 'inherit',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.opacity = '0.85')}
+              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
+            >
+              {t('landing.loginShort')}
+            </button>
+          </div>
         </header>
 
         {/* 히어로 */}
