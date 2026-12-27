@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { verifyUnsubscribeToken } from '@/lib/unsubscribe-link'
 import { setAdConsent } from '@/lib/ad-consent'
+import { rateLimited } from '@/lib/rate-limit'
 
 // 광고 수신거부 (로그인 불필요, 서명 토큰).
 // - POST: 실제 처리. 두 경로가 같은 처리를 쓴다.
@@ -36,6 +37,11 @@ export async function POST(req: Request) {
   }
 
   const consent = action === 'resubscribe'
+  // 다시 동의만 제한한다. 수신 거부는 횟수와 관계없이 항상 처리한다.
+  if (consent) {
+    const limited = await rateLimited('ad_consent_on', userId)
+    if (limited) return limited
+  }
   const result = await setAdConsent(userId, consent, consent ? 'unsubscribe/resubscribe' : 'unsubscribe')
   if (!result.ok) {
     if (result.reason === 'no_profile') {

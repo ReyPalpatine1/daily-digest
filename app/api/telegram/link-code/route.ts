@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { buildLinkCode, getLinkSecret } from '@/lib/telegram-link'
+import { rateLimited } from '@/lib/rate-limit'
 
 export async function POST() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
@@ -23,6 +24,9 @@ export async function POST() {
   if (userError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+
+  const limited = await rateLimited('telegram_link', user.id)
+  if (limited) return limited
 
   const secret = getLinkSecret()
   // NEXT_PUBLIC 우선, 없으면 일반 변수. @ 기호·공백 제거(둘 중 뭐가 등록됐든 동작).

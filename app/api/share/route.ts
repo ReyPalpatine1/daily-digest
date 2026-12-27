@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { canShareVideo, createShare } from '@/lib/share'
+import { rateLimited } from '@/lib/rate-limit'
 
 // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로(요청 시점에 채워짐)
 // env는 이 함수를 호출하는 핸들러 안에서 읽어 넘긴다. (feedback route와 동일 패턴)
@@ -27,7 +28,7 @@ async function getAuthedUser(supabaseUrl: string, supabaseAnonKey: string) {
   return error || !user ? null : user
 }
 
-// 공유 링크 생성 — 로그인 사용자만. (다량 생성 방지는 우선 로그인 필수로만 제한, 정교한 rate limit은 백로그)
+// 공유 링크 생성 — 로그인 사용자만.
 export async function POST(req: Request) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -52,6 +53,9 @@ export async function POST(req: Request) {
   if (!videoId || videoId.length > 32 || !/^[\w-]+$/.test(videoId)) {
     return NextResponse.json({ error: 'invalid_video_id' }, { status: 400 })
   }
+
+  const limited = await rateLimited('share_create', user.id)
+  if (limited) return limited
 
   try {
     if (!(await canShareVideo(user.id, videoId))) {

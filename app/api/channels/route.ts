@@ -6,6 +6,7 @@ import { normalizeChannelUrl } from '@/lib/channel-url'
 import { resolveChannel, channelTitleById, canonicalChannelUrl } from '@/lib/youtube'
 import { channelLimitFor } from '@/lib/channel-limit'
 import { consentRequiredResponse } from '@/lib/consent'
+import { rateLimited } from '@/lib/rate-limit'
 
 // 서버 측 Pro 판정 — DB(profiles)의 plan/plan_expires_at만 따른다(관리자 예외 없음, lib/supabase.ts checkIsPro와 같은 원칙)
 function isProPlan(plan: string | null | undefined, planExpiresAt: string | null | undefined): boolean {
@@ -112,6 +113,9 @@ export async function POST(request: Request) {
       { status: 403 }
     )
   }
+
+  const limited = await rateLimited('channel_add', user.id)
+  if (limited) return limited
 
   // === 입력 주소 → 채널 ID 확정 (채널·@핸들·영상·쇼츠·라이브 주소) ===
   // 해석 실패면 채널을 만들지 않는다(영상 없는 채널로 남는 것 방지).

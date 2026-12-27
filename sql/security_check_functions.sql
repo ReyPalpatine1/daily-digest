@@ -7,5 +7,5 @@ FROM pg_proc p
 WHERE p.pronamespace = 'public'::regnamespace
   AND (p.proname LIKE 'admin\_%' OR p.proname IN ('delete_old_digests', 'increment_api_usage',
        'apply_paid_plan', 'claim_auto_payment', 'claim_onetime_payment', 'settle_payment',
-       'request_email_change', 'confirm_email_change', 'reserve_email_send', 'release_email_send'))
+       'request_email_change', 'confirm_email_change', 'reserve_email_send', 'release_email_send', 'consume_rate_limit'))
 ORDER BY 1;

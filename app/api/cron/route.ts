@@ -6,6 +6,7 @@ import { runTrialNotifications } from '@/lib/trial-notify'
 import { runRenewals } from '@/lib/billing-renew'
 import { runAdConsentNotices, runAdReconfirmNotices } from '@/lib/ad-consent'
 import { cleanupEmailGuardRecords } from '@/lib/email-quota'
+import { cleanupRateLimits } from '@/lib/rate-limit'
 import { sendAdminEmailVolumeAlerts } from '@/lib/admin-alert'
 
 // Cloudflare Workers는 모듈 로드 시점엔 process.env가 비어 있고 "요청 처리 시점"에
@@ -85,6 +86,7 @@ export async function GET(req: Request) {
     if (zoned.hour === AD_RECONFIRM_KST_HOUR && zoned.minute < 15) {
       try { await runAdReconfirmNotices() } catch (e) { console.error('[cron] 광고 동의 재확인 통지 실패(무시):', e) }
       try { await cleanupEmailGuardRecords() } catch (e) { console.error('[cron] 이메일 인증·발송량 기록 정리 실패(무시):', e) }
+      try { await cleanupRateLimits() } catch (e) { console.error('[cron] 요청 제한 기록 정리 실패(무시):', e) }
     }
 
     const { data: allSettings, error } = await supabase

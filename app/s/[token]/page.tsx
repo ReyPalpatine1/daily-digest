@@ -10,6 +10,7 @@ import { SUMMARY_BASIS_TRANSCRIPT_FAILED } from '@/lib/summary-basis'
 import ShareVideo from '@/components/ShareVideo'
 import ScrollTopButton from '@/components/ScrollTopButton'
 import ShareReportButton from '@/components/ShareReportButton'
+import { turnstileSiteKey } from '@/lib/turnstile'
 import { getT, type TFn } from '@/lib/i18n/server-t'
 import type { Locale } from '@/lib/i18n/translations'
 
@@ -144,7 +145,7 @@ const highlightStyle: CSSProperties = {
 
 // 문제 신고 — 신고 모달(ReportModal)을 여는 버튼. 상태가 필요해 클라이언트 래퍼로 감싼다.
 function ReportLink({ token, locale }: { token: string; locale: Locale }) {
-  return <ShareReportButton token={token} locale={locale} />
+  return <ShareReportButton token={token} locale={locale} siteKey={turnstileSiteKey()} />
 }
 
 // 상단 서비스 로고 + 본문 래퍼 (외부인 대상 독립 페이지 — AppHeader 미사용)

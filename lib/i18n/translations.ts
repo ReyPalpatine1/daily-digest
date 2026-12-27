@@ -4,6 +4,7 @@
 export const translations = {
   ko: {
     common: {
+      tooManyRequests: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
       save: '저장',
       cancel: '취소',
       deleteConfirm: '삭제하기',
@@ -950,6 +951,7 @@ export const translations = {
       reportDetail: '상세 내용 (선택)',
       reportPlaceholder: '어떤 점이 문제인지 알려 주세요.',
       reportSubmit: '신고하기',
+      reportCheckFailed: "보안 확인을 불러오지 못했습니다. 새로고침한 뒤 다시 시도해 주세요.",
       reportFailed: '신고를 접수하지 못했습니다. 잠시 후 다시 시도해 주세요.',
       reportDoneTitle: '신고가 접수되었습니다.',
       reportDoneBody: '처리 결과는 별도로 안내되지 않습니다.',
@@ -959,6 +961,7 @@ export const translations = {
 
   en: {
     common: {
+      tooManyRequests: "Too many requests. Please try again shortly.",
       save: 'Save',
       cancel: 'Cancel',
       deleteConfirm: 'Delete',
@@ -1886,6 +1889,7 @@ export const translations = {
       reportDetail: 'Details (optional)',
       reportPlaceholder: 'Tell us what the problem is.',
       reportSubmit: 'Report',
+      reportCheckFailed: "Could not load the security check. Please refresh and try again.",
       reportFailed: 'We couldn\'t submit your report. Please try again shortly.',
       reportDoneTitle: 'Your report has been received.',
       reportDoneBody: 'You will not be notified of the outcome.',
@@ -1894,6 +1898,7 @@ export const translations = {
   },
   zh: {
     common: {
+      tooManyRequests: "请求过于频繁，请稍后重试。",
       save: '保存',
       cancel: '取消',
       deleteConfirm: '删除',
@@ -2818,6 +2823,7 @@ export const translations = {
       reportDetail: '详细内容（可选）',
       reportPlaceholder: '请告诉我们问题所在。',
       reportSubmit: '举报',
+      reportCheckFailed: "无法加载安全验证，请刷新后重试。",
       reportFailed: '无法提交举报。请稍后重试。',
       reportDoneTitle: '举报已提交。',
       reportDoneBody: '处理结果不会另行通知。',
@@ -2826,6 +2832,7 @@ export const translations = {
   },
   ja: {
     common: {
+      tooManyRequests: "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
       save: '保存',
       cancel: 'キャンセル',
       deleteConfirm: '削除する',
@@ -3750,6 +3757,7 @@ export const translations = {
       reportDetail: '詳細（任意）',
       reportPlaceholder: 'どのような問題か教えてください。',
       reportSubmit: '通報する',
+      reportCheckFailed: "セキュリティ確認を読み込めませんでした。再読み込みしてからもう一度お試しください。",
       reportFailed: '通報を受け付けられませんでした。しばらくしてからもう一度お試しください。',
       reportDoneTitle: '通報を受け付けました。',
       reportDoneBody: '処理結果は別途お知らせしません。',

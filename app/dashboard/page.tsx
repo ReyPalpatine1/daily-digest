@@ -698,6 +698,7 @@ export default function Dashboard() {
     setTelegramLinking(true)
     try {
       const res = await fetch('/api/telegram/link-code', { method: 'POST' })
+      if (res.status === 429) showPreviewToast(t('common.tooManyRequests'))
       if (!res.ok) return
       const { code } = await res.json() as { code: string }
       setTelegramLinkCode(code)
@@ -1003,6 +1004,8 @@ export default function Dashboard() {
         showPreviewToast(t('alerts.channelDuplicate'))
       } else if (res.status === 400 && err.error === 'invalid_channel_url') {
         showPreviewToast(t('alerts.invalidChannelUrl'))
+      } else if (res.status === 429) {
+        showPreviewToast(t('common.tooManyRequests'))
       } else {
         showPreviewToast(t('alerts.channelAddFailed'))
       }
