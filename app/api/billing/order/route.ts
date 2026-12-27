@@ -4,6 +4,7 @@ import { getAuthedUser } from '@/lib/route-auth'
 import { consentRequiredResponse } from '@/lib/consent'
 import { PRICE_MONTHLY, ORDER_NAME, makeOrderId, isOnetimeAvailableOnServer } from '@/lib/billing'
 import { checkPurchaseBlock } from '@/lib/purchase-guard'
+import { findUnsettledPayment } from '@/lib/billing-settle'
 
 // 1개월권(단건 결제) 주문번호 발급 — 결제창을 열기 "전에" 서버가 주문을 만들어 둔다.
 //
@@ -50,6 +51,15 @@ export async function POST() {
   const block = checkPurchaseBlock(profile, 'onetime')
   if (block) {
     return NextResponse.json({ error: block, planExpiresAt: profile?.plan_expires_at ?? null }, { status: 409 })
+  }
+
+  // 앞선 결제의 결과가 아직 확정되지 않았으면 결제창을 열지 않는다 — 두 번 결제하게 된다.
+  const unsettled = await findUnsettledPayment(serviceClient, user.id)
+  if (unsettled.error) {
+    return NextResponse.json({ error: 'record_failed' }, { status: 500 })
+  }
+  if (unsettled.row) {
+    return NextResponse.json({ error: 'payment_pending' }, { status: 409 })
   }
 
   const orderId = makeOrderId(user.id, 'onetime')

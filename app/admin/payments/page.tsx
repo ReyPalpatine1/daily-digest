@@ -11,7 +11,7 @@ import { ExternalLink, Search, X } from 'lucide-react'
 // "결제는 됐는데 Pro가 안 켜진" 계정을 복구한다.
 // 구조·스타일은 app/admin/errors/page.tsx를 그대로 따른다(카드/표/더 보기/시각 포맷).
 
-const STATUS_FILTERS = ['all', 'done', 'failed', 'pending', 'canceled', 'recovery'] as const
+const STATUS_FILTERS = ['all', 'done', 'failed', 'pending', 'unknown', 'canceled', 'recovery'] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
 const PERIOD_FILTERS = ['all', '30', '365', 'custom'] as const
 type PeriodFilter = (typeof PERIOD_FILTERS)[number]
@@ -334,6 +334,10 @@ export default function AdminPaymentsPage() {
     if (status === 'pending') {
       return <span style={{ ...badgeStyle, color: 'var(--text-muted)' }}>{t('adminPayments.statusPending')}</span>
     }
+    // 승인 결과를 아직 모르는 결제 — cron이 토스에 다시 조회해 확정한다.
+    if (status === 'unknown') {
+      return <span style={{ ...badgeStyle, color: 'var(--warning)' }}>{t('adminPayments.statusUnknown')}</span>
+    }
     if (status === 'canceled') {
       return <span style={{ ...badgeStyle, color: 'var(--text-muted)' }}>{t('adminPayments.statusCanceled')}</span>
     }
@@ -430,6 +434,7 @@ export default function AdminPaymentsPage() {
             {chip(statusFilter === 'done', t('adminPayments.filterDone'), () => setStatusFilter('done'), 's-done')}
             {chip(statusFilter === 'failed', t('adminPayments.filterFailed'), () => setStatusFilter('failed'), 's-failed')}
             {chip(statusFilter === 'pending', t('adminPayments.filterPending'), () => setStatusFilter('pending'), 's-pending')}
+            {chip(statusFilter === 'unknown', t('adminPayments.filterUnknown'), () => setStatusFilter('unknown'), 's-unknown')}
             {chip(statusFilter === 'canceled', t('adminPayments.filterCanceled'), () => setStatusFilter('canceled'), 's-canceled')}
             {chip(statusFilter === 'recovery', t('adminPayments.filterRecovery'), () => setStatusFilter('recovery'), 's-recovery')}
           </div>

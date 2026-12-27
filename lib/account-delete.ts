@@ -8,6 +8,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { archiveUserPayments } from '@/lib/payments-archive'
 import { revokeStoredTossBillingKey } from '@/lib/billing-key-cleanup'
+import { alertUnresolved, findUnsettledPayment, resolvePayment } from '@/lib/billing-settle'
 
 export async function deleteUserAccount(
   serviceClient: SupabaseClient,
@@ -28,6 +29,16 @@ export async function deleteUserAccount(
   if (shareError) {
     console.error(`[${logTag}] 공유 비공개 처리 실패:`, shareError.message)
     return false
+  }
+
+  // 결과가 확정되지 않은 결제가 있으면 옮기기 전에 한 번 확정해 본다. 계정이 지워지면 더 확인할 수 없다.
+  // 확정하지 못해도 탈퇴는 막지 않고, 청구됐을 수 있으므로 관리자에게 알린다.
+  const { row: unsettled } = await findUnsettledPayment(serviceClient, userId)
+  if (unsettled) {
+    const resolved = await resolvePayment(serviceClient, unsettled, logTag)
+    if (resolved.state !== 'done' && resolved.state !== 'failed' && resolved.state !== 'canceled') {
+      await alertUnresolved(unsettled, 'account_deleted')
+    }
   }
 
   // 결제 기록을 계정과 분리해 보관 테이블로 옮긴다(개인정보처리방침 제3조 3항 — 결제일로부터 5년).

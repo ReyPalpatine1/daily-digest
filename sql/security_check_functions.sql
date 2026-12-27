@@ -5,5 +5,6 @@ SELECT p.oid::regprocedure::text AS 함수,
        has_function_privilege('authenticated', p.oid, 'EXECUTE') AS 회원_실행가능
 FROM pg_proc p
 WHERE p.pronamespace = 'public'::regnamespace
-  AND (p.proname LIKE 'admin\_%' OR p.proname IN ('delete_old_digests', 'increment_api_usage'))
+  AND (p.proname LIKE 'admin\_%' OR p.proname IN ('delete_old_digests', 'increment_api_usage',
+       'apply_paid_plan', 'claim_auto_payment', 'claim_onetime_payment', 'settle_payment'))
 ORDER BY 1;

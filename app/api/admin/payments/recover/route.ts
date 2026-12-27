@@ -129,25 +129,36 @@ export async function POST(request: Request) {
   const downgradedToOnetime = payment.kind === 'auto' && !hasCard
 
   // === 적용 ===
+  // 복구 이력을 먼저 기록해 잠근다 — 두 번 눌러 겹친 요청 중 하나만 통과한다(이용 기간이 두 번 붙지 않는다).
+  const { data: locked, error: lockError } = await serviceClient
+    .from('payments')
+    .update({ recovered_at: new Date().toISOString(), recovered_by: adminEmail })
+    .eq('id', paymentId)
+    .is('recovered_at', null)
+    .is('refunded_at', null)
+    .select('id')
+  if (lockError) {
+    console.error('[admin/payments/recover] 복구 잠금 실패(플랜 무변경):', lockError.message)
+    return NextResponse.json({ error: 'apply_failed' }, { status: 500 })
+  }
+  if (!locked?.length) {
+    return NextResponse.json({ error: 'already_recovered' }, { status: 409 })
+  }
+
   let expiresAt: string
   try {
     expiresAt = await applyPaidPlan(payment.user_id as string, appliedKind)
   } catch (e) {
     console.error('[admin/payments/recover] 플랜 반영 실패:', payment.user_id, e)
+    // 플랜은 한 트랜잭션으로 반영되므로 실패했으면 바뀐 것이 없다 → 잠금을 풀어 다시 시도할 수 있게 한다.
+    const { error: unlockError } = await serviceClient
+      .from('payments')
+      .update({ recovered_at: null, recovered_by: null })
+      .eq('id', paymentId)
+    if (unlockError) {
+      console.error(`[admin/payments/recover] ⚠️ 잠금 해제 실패(수동 확인 필요): payment=${paymentId}:`, unlockError.message)
+    }
     return NextResponse.json({ error: 'apply_failed' }, { status: 500 })
-  }
-
-  // 복구 이력 기록. 플랜은 이미 반영됐으므로 여기서 실패해도 되돌리지 않고 로그만 남긴다
-  // (되돌리면 사용자가 방금 받은 Pro를 다시 잃는다). 대신 잠금이 안 걸린 상태를 눈에 띄게 남긴다.
-  const { error: markError } = await serviceClient
-    .from('payments')
-    .update({ recovered_at: new Date().toISOString(), recovered_by: adminEmail })
-    .eq('id', paymentId)
-  if (markError) {
-    console.error(
-      `[admin/payments/recover] ⚠️ 복구 이력 기록 실패(플랜은 반영됨 — 재복구 잠금 없음): payment=${paymentId} user=${payment.user_id}:`,
-      markError.message,
-    )
   }
 
   console.log(

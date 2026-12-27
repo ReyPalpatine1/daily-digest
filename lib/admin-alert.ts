@@ -307,9 +307,12 @@ export async function sendAdminNewErrorsAlert(fallbackSinceIso: string): Promise
 }
 
 // 결제 정합성 이상의 종류.
-//   plan_sync_failed : 토스 승인은 났는데 applyPaidPlan이 실패해 플랜이 안 켜졌다(즉시 감지).
+//   plan_sync_failed : 토스 승인은 났는데 DB 반영이 실패해 플랜이 안 켜졌다(즉시 감지).
 //   plan_not_applied : 결제(status='done')는 있는데 플랜이 그만큼 반영돼 있지 않다(사후 대조).
-export type BillingAlertReason = 'plan_sync_failed' | 'plan_not_applied'
+//   claim_failed     : DB에서 결제를 선점하지 못해 정기 갱신을 청구하지 못했다(SQL 미적용·DB 장애).
+//   payment_unresolved:<사유> : 결제 결과를 자동으로 확정하지 못했다(사유마다 한 번 알린다).
+export type BillingAlertReason =
+  | 'plan_sync_failed' | 'plan_not_applied' | 'claim_failed' | `payment_unresolved:${string}`
 
 export type BillingAlert = {
   reason: BillingAlertReason

@@ -10,7 +10,8 @@ import { activateAutoRenew } from '@/lib/plan-sync'
 //
 // 설계 메모
 // - body를 받지 않는다. 금액·상품명은 서버 상수다(클라이언트가 정하면 위변조 결제가 된다).
-// - orderId도 서버가 만든다. payments.order_id가 unique라 그 값이 멱등성 키가 된다.
+// - orderId도 서버가 만든다. 토스 멱등키도 이 값으로 고정된다.
+// - 동시에 두 번 눌러도 DB 선점(claim_auto_payment)이 한 건만 통과시킨다.
 // - 실제 결제 실행은 lib/billing-charge.ts에 있다 — 정기 갱신(cron)과 같은 코드를 쓴다.
 //   이 라우트가 따로 지는 책임은 "지금 결제해도 되는 사용자인가" 판단뿐이다.
 //
@@ -69,7 +70,7 @@ export async function POST() {
   }
 
   const orderId = makeOrderId(user.id, 'auto')
-  const result = await chargeWithBillingKey(serviceClient, user.id, orderId, 'billing/charge')
+  const result = await chargeWithBillingKey(serviceClient, user.id, orderId, 'start', 'billing/charge')
 
   if (!result.ok) {
     if (result.code === 'no_card') {
@@ -78,10 +79,16 @@ export async function POST() {
         { status: 400 }
       )
     }
-    const status =
-      result.code === 'network_error' ? 502
-        : result.code === 'record_failed' || result.code === 'plan_sync_failed' || result.code === 'not_configured' ? 500
-          : 400
+    // 승인 여부가 아직 확정되지 않았다(먼저 들어온 요청이 진행 중인 경우 포함).
+    // 실패라고 답하면 회원이 다시 결제하므로 구분해서 알린다. 확정은 cron이 이어서 한다.
+    if (result.code === 'payment_pending' || result.code === 'plan_sync_failed' || result.code === 'in_progress') {
+      return NextResponse.json({ ok: false, error: 'payment_pending' }, { status: 202 })
+    }
+    // 위 검사 뒤에 다른 요청이 결제를 마쳤다.
+    if (result.code === 'not_allowed') {
+      return NextResponse.json({ error: 'already_active' }, { status: 409 })
+    }
+    const status = result.code === 'record_failed' || result.code === 'not_configured' ? 500 : 400
     return NextResponse.json({ error: result.code, message: result.message }, { status })
   }
 

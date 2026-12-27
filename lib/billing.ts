@@ -56,6 +56,8 @@ export type TossPaymentResponse = {
   paymentKey?: string
   orderId?: string
   status?: string
+  totalAmount?: number // 최초 결제 금액 — 재조회로 확정할 때 저장한 금액과 대조한다
+  failure?: { code?: string; message?: string } | null // 승인 실패(ABORTED) 사유
   receipt?: { url?: string }
   method?: string // 결제수단 유형('카드', '간편결제' 등) — payments.method에 기록
   code?: string
