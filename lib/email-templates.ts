@@ -2,7 +2,7 @@
 // 서버(mailer.ts)와 클라이언트(admin/email-preview)에서 모두 import 가능.
 
 import { et, type EmailLocale } from './i18n/email-translations'
-import { nowUtc, toZoned } from './time'
+import { DEFAULT_TIME_ZONE, nowUtc, toZoned } from './time'
 import { youtubeDeepLink } from '@/lib/video-time'
 import { partnerBannerByDay, type PartnerBanner } from '@/lib/ads'
 import { boldMarkersToHtml, splitBoldSegments, splitKeyPointPrefix } from '@/lib/summary-format'
@@ -39,18 +39,19 @@ export function formatEmailDate(date: Date, locale: EmailLocale): string {
   return formatDate(date, locale)
 }
 
-function formatDate(date: Date, locale: EmailLocale): string {
+// 다이제스트·속보 메일은 회원 시간대를 넘긴다. 결제·동의 등 나머지 메일은 KST(기본값).
+function formatDate(date: Date, locale: EmailLocale, timeZone = DEFAULT_TIME_ZONE): string {
   return date.toLocaleDateString(dateLocaleCode(locale), {
-    timeZone: 'Asia/Seoul',
+    timeZone,
     year: 'numeric',
     month: 'long',
     day: 'numeric',
   })
 }
 
-function formatTime(iso: string, locale: EmailLocale): string {
+function formatTime(iso: string, locale: EmailLocale, timeZone = DEFAULT_TIME_ZONE): string {
   return new Date(iso).toLocaleString(dateLocaleCode(locale), {
-    timeZone: 'Asia/Seoul',
+    timeZone,
     month: 'long',
     day: 'numeric',
     hour: '2-digit',
@@ -137,10 +138,10 @@ function shell(title: string, locale: EmailLocale, inner: string, footer: string
 </html>`
 }
 
-function footerBlock(locale: EmailLocale, email?: string): string {
+function footerBlock(locale: EmailLocale, email?: string, timeZone = DEFAULT_TIME_ZONE): string {
   // Gmail이 매일 동일한 푸터를 "반복 내용"으로 접는 것을 완화하기 위해 발송 날짜를 넣어 내용을 변화시킨다.
-  // 새 시간 로직을 만들지 않고 @/lib/time의 nowUtc + 기존 formatDate(KST·locale 매핑)를 재사용.
-  const footerDate = formatDate(nowUtc(), locale)
+  // 새 시간 로직을 만들지 않고 @/lib/time의 nowUtc + 기존 formatDate(시간대·locale 매핑)를 재사용.
+  const footerDate = formatDate(nowUtc(), locale, timeZone)
   return `
     <div style="text-align:center;padding:20px 0 8px;border-top:1px solid #E5E5E5;margin-top:24px;">
       <div style="font-size:13px;font-weight:600;color:#0A0A0A;letter-spacing:-0.01em;">Daily Video Digest</div>
@@ -195,7 +196,7 @@ export function failReasonTranslationKeys(
   return null
 }
 
-function digestCard(item: EmailDigestItem, locale: EmailLocale): string {
+function digestCard(item: EmailDigestItem, locale: EmailLocale, timeZone: string): string {
   const kp = safeArray<string>(item.summary.keyPoints)
   const tl = safeArray<{ time: string; content: string }>(item.summary.timeline)
   const basisKey = basisTranslationKey(item.summary.summaryBasis)
@@ -222,7 +223,7 @@ function digestCard(item: EmailDigestItem, locale: EmailLocale): string {
         <a href="${escapeHtml(item.video.url)}" style="color:#0A0A0A;text-decoration:none;">${escapeHtml(item.video.title)}</a>
       </div>
       <div style="font-size:11px;color:#A1A1AA;margin-bottom:12px;">
-        ${escapeHtml(formatTime(item.video.publishedAt, locale))} ${et(locale, 'digest.uploadedAt')}
+        ${escapeHtml(formatTime(item.video.publishedAt, locale, timeZone))} ${et(locale, 'digest.uploadedAt')}
       </div>
       ${failKey && isProOnly ? `
       <div style="background:#F5F5F5;border-radius:8px;padding:14px 15px;margin-bottom:12px;">
@@ -313,11 +314,11 @@ export type EmailAds = {
   unsubscribeUrl: string
 }
 
-// 다이제스트 메일 제목용 날짜 — 연도 없이 월·일만(KST, 회원 언어 형식).
+// 다이제스트 메일 제목용 날짜 — 연도 없이 월·일만(회원 시간대·언어 형식).
 // 예: ko "11월 25일" / en "November 25" / ja·zh "11月25日". 본문 머리 날짜(연도 포함)와는 따로 쓴다.
-export function formatSubjectDate(date: Date, locale: EmailLocale): string {
+export function formatSubjectDate(date: Date, locale: EmailLocale, timeZone = DEFAULT_TIME_ZONE): string {
   return date.toLocaleDateString(dateLocaleCode(locale), {
-    timeZone: 'Asia/Seoul',
+    timeZone,
     month: 'long',
     day: 'numeric',
   })
@@ -348,9 +349,10 @@ export function buildDigestHtml(
   userName: string,
   locale: EmailLocale = 'ko',
   email?: string,
-  ads: EmailAds | null = null
+  ads: EmailAds | null = null,
+  timeZone: string = DEFAULT_TIME_ZONE
 ): string {
-  const date = formatDate(new Date(), locale)
+  const date = formatDate(new Date(), locale, timeZone)
   const header = `
     <a href="${APP_URL}/dashboard" style="text-decoration:none;color:inherit;display:block;">
     <div style="background:#FFFFFF;border-radius:10px;padding:20px 24px;border:1px solid #E5E5E5;margin-bottom:16px;">
@@ -372,20 +374,21 @@ export function buildDigestHtml(
     </div>
     </a>`
   const body = items.length > 0
-    ? items.map(it => digestCard(it, locale)).join('')
+    ? items.map(it => digestCard(it, locale, timeZone)).join('')
     : `<div style="background:#FFFFFF;border-radius:10px;padding:32px 24px;border:1px solid #E5E5E5;text-align:center;color:#A1A1AA;font-size:13px;">${et(locale, 'digest.noVideos')}</div>`
   // 광고 로테이션: KST 날짜의 일(day of month)이 짝수면 Pro 배너, 홀수면 제휴 슬롯.
   const kstDay = toZoned(nowUtc()).day
   const ad = ads ? (kstDay % 2 === 0 ? adBlock(locale) : partnerBlock(locale, partnerBannerByDay(kstDay))) : ''
   const notice = ads ? adNoticeBlock(locale, ads.unsubscribeUrl) : ''
-  return shell(digestSubject(locale, formatSubjectDate(new Date(), locale), !!ads), locale, header + body + ad + notice, footerBlock(locale, email))
+  return shell(digestSubject(locale, formatSubjectDate(new Date(), locale, timeZone), !!ads), locale, header + body + ad + notice, footerBlock(locale, email, timeZone))
 }
 
 export function buildBreakingHtml(
   item: EmailDigestItem,
   userName: string,
   locale: EmailLocale = 'ko',
-  email?: string
+  email?: string,
+  timeZone: string = DEFAULT_TIME_ZONE
 ): string {
   const header = `
     <div style="background:#FFFFFF;border-radius:10px;padding:20px 24px;border:1px solid #DC2626;border-left:4px solid #DC2626;margin-bottom:16px;">
@@ -397,8 +400,8 @@ export function buildBreakingHtml(
   return shell(
     et(locale, 'breaking.subject', { title: item.video.title }),
     locale,
-    header + digestCard(item, locale),
-    footerBlock(locale, email),
+    header + digestCard(item, locale, timeZone),
+    footerBlock(locale, email, timeZone),
   )
 }
 

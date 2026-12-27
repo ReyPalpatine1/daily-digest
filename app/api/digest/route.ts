@@ -1,7 +1,7 @@
 import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getChannelId } from '@/lib/youtube'
-import { yesterdayRangeUtc, formatDateKst } from '@/lib/time'
+import { nowUtc, dateKey, digestRangeUtc, resolveTimeZone } from '@/lib/time'
 import { DigestTrigger } from '@/lib/mailer'
 import { sendAdminFailureAlert } from '@/lib/admin-alert'
 import { logErrorEvent, cleanupOldErrorLogs } from '@/lib/error-log'
@@ -9,7 +9,7 @@ import { cleanupExpiredShares } from '@/lib/share'
 import { cleanupExpiredPaymentArchive } from '@/lib/payments-archive'
 import { deliverDigest, deliverBreaking, deliverEmptyDigest } from '@/lib/delivery'
 import { syncUserPlan } from '@/lib/plan-sync'
-import { markScheduledSent, markScheduledFailed, logManualSend, tryStartBreaking, markBreakingSent, markBreakingFailed, hasDigestSentToday } from '@/lib/send-guard'
+import { markScheduledSent, markScheduledFailed, getLastScheduledSent, logManualSend, tryStartBreaking, markBreakingSent, markBreakingFailed, hasDigestSentToday } from '@/lib/send-guard'
 import { getVideosFromPool, getSummariesFromPool, summarizeNow, matchesKeyword, MAX_SUMMARY_ATTEMPTS, SUMMARY_LOOKBACK_DAYS } from '@/lib/video-pool'
 import { isDescriptionBasedSummary, isTranscriptFailedSummary } from '@/lib/summary-basis'
 import { et, type EmailLocale } from '@/lib/i18n/email-translations'
@@ -81,9 +81,16 @@ export async function POST(req: Request) {
   //   각 digest 인보케이션은 자기만의 60초 budget에서 메일까지 완료한다
   //   (수동 발송이 이미 60초 내 완료됨이 증명됨).
   if (trigger === 'cron') {
+    // cron이 send_log에 선점한 날짜와 시간대. 여기서 다시 계산하면 처리 중 자정을 넘기거나
+    // 회원이 시간대를 바꿨을 때 다른 날짜를 마감하게 된다.
+    const timeZone = resolveTimeZone(body.timeZone)
+    const slot: SendSlot = {
+      timeZone,
+      sendDate: /^\d{4}-\d{2}-\d{2}$/.test(body.sendDate) ? body.sendDate : dateKey(nowUtc(), timeZone),
+    }
     after(async () => {
       try {
-        const r = await runDigest(userId, trigger)
+        const r = await runDigest(userId, trigger, slot)
         console.log(`📨 [digest][bg] 완료 userId=${userId} status=${r.status} ${JSON.stringify(r.body)}`)
       } catch (e) {
         console.error(`❌ [digest][bg] 처리 실패 userId=${userId}:`, e)
@@ -96,6 +103,9 @@ export async function POST(req: Request) {
   const { status, body: respBody } = await runDigest(userId, trigger)
   return NextResponse.json(respBody, { status })
 }
+
+// 발송 한 건의 기준: 회원 시간대와 그 시간대의 발송일("YYYY-MM-DD")
+type SendSlot = { timeZone: string; sendDate: string }
 
 // 첫 정기 발송 시각 기록 (미리보기 제공 여부 판정용).
 // .is('first_digest_at', null) 필터로 최초 1회만 기록된다(덮어쓰기 없음).
@@ -263,7 +273,8 @@ async function backfillPendingDigests(
 
 async function runDigest(
   userId: string,
-  trigger: DigestTrigger
+  trigger: DigestTrigger,
+  cronSlot: SendSlot | null = null
 ): Promise<{ status: number; body: any }> {
   const startTime = Date.now()
   try {
@@ -321,7 +332,7 @@ async function runDigest(
 
     if (!channels?.length) {
       // 보낼 채널이 없어도 정각 발송은 "오늘 처리함"으로 마감 (재시도 루프 방지)
-      if (trigger === 'cron') await markScheduledSent(userId)
+      if (cronSlot) await markScheduledSent(userId, cronSlot.sendDate)
       return { status: 200, body: { message: '채널 없음' } }
     }
 
@@ -354,10 +365,12 @@ async function runDigest(
     }
     const channelIds = [...channelMeta.keys()]
 
-    // 어제 범위 (KST) — 진단 로그
-    const { start, end } = yesterdayRangeUtc('Asia/Seoul')
-    console.log(`📅 어제범위 UTC: ${start.toISOString()} ~ ${end.toISOString()}`)
-    console.log(`📅 KST환산: ${formatDateKst(start)} ~ ${formatDateKst(end)}`)
+    // 어제 범위 (회원 시간대 기준)
+    const settingsZone = resolveTimeZone(settings.timezone)
+    const slot: SendSlot = cronSlot ?? { timeZone: settingsZone, sendDate: dateKey(nowUtc(), settingsZone) }
+    const lastSent = cronSlot ? await getLastScheduledSent(userId, slot.sendDate) : null
+    const { start, end } = digestRangeUtc(slot.sendDate, slot.timeZone, lastSent)
+    console.log(`📅 영상 범위 UTC: ${start.toISOString()} ~ ${end.toISOString()} (발송일 ${slot.sendDate} ${slot.timeZone})`)
 
     // 공유 풀에서 어제 영상 조회 (쇼츠 제외) → 상한 컷
     const poolVideos = (await getVideosFromPool(channelIds, start, end)).slice(0, MAX_VIDEOS_PER_RUN)
@@ -394,7 +407,7 @@ async function runDigest(
           await logErrorEvent({ source: 'digest', failReason: 'send_error', failDetail: `빈 다이제스트 발송 실패 (userId=${userId}): ${String(e)}` })
         }
       }
-      if (trigger === 'cron') await markScheduledSent(userId)
+      if (cronSlot) await markScheduledSent(userId, cronSlot.sendDate)
       const message = userLocale === 'en'
         ? 'No new videos were uploaded yesterday.'
         : '어제 올라온 새 영상이 없어요.'
@@ -482,7 +495,7 @@ async function runDigest(
     // 다이제스트 이메일 발송
     // (cron 한정) 오늘 이미 실제 발송됐으면 스킵 — send_log 재선점 복구의 중복 발송 방지 교차 확인.
     if (digestItems.length > 0) {
-      const alreadySent = trigger === 'cron' && (await hasDigestSentToday(userId))
+      const alreadySent = trigger === 'cron' && (await hasDigestSentToday(userId, slot.sendDate, slot.timeZone, lastSent))
       if (alreadySent) {
         console.log(`[digest] 오늘 이미 발송됨(email_logs) → 발송 스킵, sent 마킹만 진행 user=${userId}`)
       } else {
@@ -582,7 +595,7 @@ async function runDigest(
     )
 
     // 정각 발송 완료 기록 (멱등성: 같은 날 재실행 방지)
-    if (trigger === 'cron') await markScheduledSent(userId)
+    if (cronSlot) await markScheduledSent(userId, cronSlot.sendDate)
 
     return {
       status: 200,
@@ -602,8 +615,8 @@ async function runDigest(
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
     console.error(`❌ digest 서버 오류 (소요시간 ${elapsed}초):`, error)
     // 정각 발송 실패 기록 → 다음 cron 슬롯에서 재시도됨
-    if (trigger === 'cron') {
-      try { await markScheduledFailed(userId, String(error)) } catch { /* 기록 실패는 무시 */ }
+    if (cronSlot) {
+      try { await markScheduledFailed(userId, cronSlot.sendDate, String(error)) } catch { /* 기록 실패는 무시 */ }
     }
     await logErrorEvent({ source: 'digest', failDetail: `digest 처리 실패 (userId=${userId}, trigger=${trigger}): ${String(error)}` })
     return { status: 500, body: { error: '서버 오류' } }

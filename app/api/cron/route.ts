@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { nowUtc, toZoned, dateKey, isSendTimePassed, isTooLateToSend } from '@/lib/time'
+import { nowUtc, toZoned, dateKey, isSendTimePassed, isTooLateToSend, resolveTimeZone } from '@/lib/time'
 import { tryStartScheduled } from '@/lib/send-guard'
 import { runTrialNotifications } from '@/lib/trial-notify'
 import { runRenewals } from '@/lib/billing-renew'
@@ -82,7 +82,7 @@ export async function GET(req: Request) {
 
     const { data: allSettings, error } = await supabase
       .from('settings')
-      .select('user_id, send_time, breaking_alert')
+      .select('*') // timezone 컬럼 추가 전 DB에서도 조회가 실패하지 않도록 '*'
       .eq('active', true)
 
     if (error) {
@@ -95,7 +95,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ message: '활성 유저 없음' })
     }
 
-    const digestUsers: string[] = []
+    const digestUsers: { userId: string; sendDate: string; timeZone: string }[] = []
     const skipReasons: Record<string, string> = {}
 
     for (const s of allSettings) {
@@ -105,27 +105,32 @@ export async function GET(req: Request) {
         continue
       }
 
+      // 발송 시간은 회원의 시간대 기준이다.
+      const timeZone = resolveTimeZone(s.timezone)
+      const local = toZoned(now, timeZone)
+      const localNow = `${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')} ${timeZone}`
+
       // 1) 좁은 슬롯 매칭 대신 "발송시간 경과 + 멱등성"으로 판정.
       //    GitHub Actions cron이 밀려 15분 슬롯을 놓쳐도, 그날 처음 도는 cron에서 발송된다.
-      if (!isSendTimePassed(sendTime, 'Asia/Seoul', now)) {
-        skipReasons[s.user_id] = `not yet (now ${currentHour}:${currentMinute}, send ${sendTime})`
+      if (!isSendTimePassed(sendTime, timeZone, now)) {
+        skipReasons[s.user_id] = `not yet (now ${localNow}, send ${sendTime})`
         continue
       }
       // 너무 늦은 발송 방지: 발송시간 + MAX_LATE_HOURS 초과면 오늘은 skip → 다음날 정상 발송.
-      if (isTooLateToSend(sendTime, MAX_LATE_HOURS * 60, 'Asia/Seoul', now)) {
-        skipReasons[s.user_id] = `too late (now ${currentHour}:${currentMinute}, send ${sendTime}, >${MAX_LATE_HOURS}h)`
+      if (isTooLateToSend(sendTime, MAX_LATE_HOURS * 60, timeZone, now)) {
+        skipReasons[s.user_id] = `too late (now ${localNow}, send ${sendTime}, >${MAX_LATE_HOURS}h)`
         continue
       }
 
       // 2) 발송 시작 시도 — send_log 멱등성 + 동시성 방어 (이미 보냈거나 처리 중이면 false)
       //    하루 1회 보장은 여기서 담당 → cron이 11:06이든 11:40이든 그날 한 번만 발송.
-      const canSend = await tryStartScheduled(s.user_id)
-      console.log(`정각발송 user=${s.user_id} send_time=${sendTime} 경과=true canSend=${canSend}`)
-      if (!canSend) {
+      const sendDate = await tryStartScheduled(s.user_id, timeZone)
+      console.log(`정각발송 user=${s.user_id} send_time=${sendTime} (${timeZone}) 경과=true sendDate=${sendDate}`)
+      if (!sendDate) {
         skipReasons[s.user_id] = 'already sent/sending today (send_log)'
         continue
       }
-      digestUsers.push(s.user_id)
+      digestUsers.push({ userId: s.user_id, sendDate, timeZone })
     }
 
     const breakingUsers = allSettings
@@ -136,7 +141,7 @@ export async function GET(req: Request) {
       `[cron] KST ${todayKstDate} ${currentHour}:${currentMinute} | active=${allSettings.length} digest=${digestUsers.length} breaking=${breakingUsers.length}`
     )
     for (const s of allSettings) {
-      const status = digestUsers.includes(s.user_id)
+      const status = digestUsers.some(d => d.userId === s.user_id)
         ? '→ DIGEST'
         : `(skip: ${skipReasons[s.user_id] ?? 'unknown'})`
       console.log(`  user=${s.user_id} send_time=${s.send_time} ${status}`)
@@ -158,13 +163,13 @@ export async function GET(req: Request) {
 
     const digestResults = digestUsers.length > 0
       ? await Promise.allSettled(
-          digestUsers.map(async userId => {
+          digestUsers.map(async ({ userId, sendDate, timeZone }) => {
             const target = `${appUrl}/api/digest`
             try {
               const res = await fetch(target, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: cronAuth },
-                body: JSON.stringify({ userId, trigger: 'cron' }),
+                body: JSON.stringify({ userId, trigger: 'cron', sendDate, timeZone }),
               })
               const text = await res.text()
               console.log(

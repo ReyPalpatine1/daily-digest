@@ -1,3 +1,4 @@
+import { DEFAULT_TIME_ZONE } from './time'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SummaryResult } from './gemini'
 import { VideoItem } from './youtube'
@@ -125,11 +126,13 @@ export async function sendDigestEmail(
   userId: string | null = null,
   // email_logs에 남길 타입. 기본 'digest'(정기 발송).
   // 'preview'=가입 직후 미리보기, 'admin'=관리자 수동 실행 — 둘 다 정기 발송 중복 판정에서 빠진다.
-  logType: EmailLogType = 'digest'
+  logType: EmailLogType = 'digest',
+  // 날짜·시각 표기에 쓸 회원 시간대
+  timeZone: string = DEFAULT_TIME_ZONE
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   // 제목용 날짜 — 연도 없이 월·일만(본문 머리 날짜는 buildDigestHtml이 연도 포함으로 따로 만든다).
-  const subjectDate = formatSubjectDate(new Date(), lc)
+  const subjectDate = formatSubjectDate(new Date(), lc, timeZone)
 
   // 광고 포함 여부 — 판정 실패·시크릿 없음은 광고 없이 보낸다(발송 자체는 막지 않는다).
   const ads = await getEmailAdsForUser(userId)
@@ -139,7 +142,7 @@ export async function sendDigestEmail(
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: digestSubject(lc, subjectDate, !!ads),
-      html: buildDigestHtml(items, userName, lc, to, ads ? { unsubscribeUrl: ads.unsubscribeUrl } : null),
+      html: buildDigestHtml(items, userName, lc, to, ads ? { unsubscribeUrl: ads.unsubscribeUrl } : null, timeZone),
       // 광고 메일에만 원클릭 수신거부 헤더(RFC 8058).
       ...(ads ? {
         headers: {
@@ -162,11 +165,13 @@ export async function sendEmptyDigestEmail(
   locale: string | null = 'ko',
   userId: string | null = null,
   // email_logs에 남길 타입. 기본 'digest'(정기 발송) — 관리자 수동 실행만 'admin'.
-  logType: EmailLogType = 'digest'
+  logType: EmailLogType = 'digest',
+  // 날짜·시각 표기에 쓸 회원 시간대
+  timeZone: string = DEFAULT_TIME_ZONE
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   const date = new Date().toLocaleDateString(dateLocaleByEmailLocale[lc], {
-    timeZone: 'Asia/Seoul',
+    timeZone,
     year: 'numeric',
     month: 'long',
     day: 'numeric',
@@ -202,7 +207,9 @@ export async function sendBreakingAlert(
   userName: string,
   item: DigestItem,
   locale: string | null = 'ko',
-  userId: string | null = null
+  userId: string | null = null,
+  // 날짜·시각 표기에 쓸 회원 시간대
+  timeZone: string = DEFAULT_TIME_ZONE
 ): Promise<void> {
   const lc = normalizeLocale(locale)
   try {
@@ -210,7 +217,7 @@ export async function sendBreakingAlert(
       from: `"Daily Video Digest" <${process.env.MAIL_FROM}>`,
       to,
       subject: et(lc, 'breaking.subject', { title: item.video.title }),
-      html: buildBreakingHtml(item, userName, lc, to),
+      html: buildBreakingHtml(item, userName, lc, to, timeZone),
     })
     await logEmailResult(userId, to, 'breaking', true)
   } catch (e) {

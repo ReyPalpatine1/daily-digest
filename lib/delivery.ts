@@ -8,6 +8,7 @@ import { CHANNELS } from './channels'
 import type { Settings } from './supabase'
 import { SummaryResult } from './gemini'
 import { VideoItem } from './youtube'
+import { resolveTimeZone } from './time'
 
 // mailer / telegram 발송 함수가 공통으로 받는 아이템 모양.
 type DeliverItem = {
@@ -19,7 +20,7 @@ type DeliverItem = {
 }
 
 // 디스패처가 보는 settings 부분집합 (라우트는 전체 settings(any)를 그대로 넘김).
-type DeliverySettings = Pick<Settings, 'email' | 'delivery_method' | 'telegram_chat_id'>
+type DeliverySettings = Pick<Settings, 'email' | 'delivery_method' | 'telegram_chat_id' | 'timezone'>
 
 function isEnabled(method: string): boolean {
   return CHANNELS.some(c => c.id === method && c.enabled)
@@ -48,7 +49,7 @@ export async function deliverDigest(
   if (method === 'telegram' && isEnabled('telegram')) {
     const chatId = settings.telegram_chat_id
     if (chatId) {
-      await sendDigestTelegram(chatId, userName, items, locale, userId, logType)
+      await sendDigestTelegram(chatId, userName, items, locale, userId, logType, resolveTimeZone(settings.timezone))
       return
     }
     console.warn(`[delivery] telegram 선택됐으나 chat_id 미설정 → 이메일 폴백 (userId=${userId ?? '?'})`)
@@ -56,7 +57,7 @@ export async function deliverDigest(
 
   // email / 준비중 채널(whatsapp·line·kakao) / 주소 미설정 → 이메일 폴백
   // 광고 포함 여부는 sendDigestEmail 안에서 userId로 판정한다(lib/email-ads.ts).
-  await sendDigestEmail(settings.email, userName, items, locale, userId, logType)
+  await sendDigestEmail(settings.email, userName, items, locale, userId, logType, resolveTimeZone(settings.timezone))
 }
 
 export async function deliverBreaking(
@@ -72,13 +73,13 @@ export async function deliverBreaking(
   if (method === 'telegram' && isEnabled('telegram')) {
     const chatId = settings.telegram_chat_id
     if (chatId) {
-      await sendBreakingTelegram(chatId, userName, item, locale, userId)
+      await sendBreakingTelegram(chatId, userName, item, locale, userId, resolveTimeZone(settings.timezone))
       return
     }
     console.warn(`[delivery] telegram 선택됐으나 chat_id 미설정 → 이메일 폴백 (userId=${userId ?? '?'})`)
   }
 
-  await sendBreakingAlert(settings.email, userName, item, locale, userId)
+  await sendBreakingAlert(settings.email, userName, item, locale, userId, resolveTimeZone(settings.timezone))
 }
 
 // 빈 다이제스트(새 영상 없음) 안내는 우선 이메일만 발송. 텔레그램 빈 안내는 생략.
@@ -90,5 +91,5 @@ export async function deliverEmptyDigest(
   // email_logs에 남길 타입. 기본 'digest'(정기 발송) — 관리자 수동 실행만 'admin'.
   logType: 'digest' | 'preview' | 'admin' = 'digest'
 ): Promise<void> {
-  await sendEmptyDigestEmail(settings.email, userName, locale, userId, logType)
+  await sendEmptyDigestEmail(settings.email, userName, locale, userId, logType, resolveTimeZone(settings.timezone))
 }

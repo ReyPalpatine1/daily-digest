@@ -121,7 +121,8 @@ export type Channel = {
 export type Settings = {
   id: string
   user_id: string
-  send_time: string
+  send_time: string // "HH:MM" — timezone 기준
+  timezone?: string // IANA 이름(예: America/New_York). 읽을 때는 resolveTimeZone을 거칠 것
   email: string
   breaking_keywords: string[]
   breaking_alert: boolean

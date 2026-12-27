@@ -26,6 +26,9 @@ import { channelLimitFor } from '@/lib/channel-limit'
 import { TOAST_MS } from '@/lib/toast'
 import { SkeletonList } from '@/components/Skeleton'
 import ScrollTopButton from '@/components/ScrollTopButton'
+import TimeZoneSelect from '@/components/TimeZoneSelect'
+import { DEFAULT_TIME_ZONE, addDaysToKey, dateKey, dateKeyStartUtc, nowUtc, resolveTimeZone } from '@/lib/time'
+import { detectTimeZone } from '@/lib/time-zones'
 import ConfirmModal, { ModalText } from '@/components/ConfirmModal'
 
 // 진행 중 버튼 표기 — "지금 바로 실행" 버튼의 비활성 처리와 동일 토큰.
@@ -68,13 +71,6 @@ function randomColor(usedColors: string[] = []) {
   const available = colors.filter(c => !usedColors.includes(c))
   const pool = available.length > 0 ? available : colors
   return pool[Math.floor(Math.random() * pool.length)]
-}
-
-// KST 기준 YYYY-MM-DD (offset 일수만큼 이전 날짜)
-function kstDateStr(offsetDays = 0): string {
-  const now = new Date()
-  const kst = new Date(now.getTime() + 9 * 3600_000 - offsetDays * 86_400_000)
-  return kst.toISOString().slice(0, 10)
 }
 
 type TFn = (key: string, params?: Record<string, string | number>) => string
@@ -267,6 +263,7 @@ export default function Dashboard() {
   const [editChannelData, setEditChannelData] = useState({ alias: '', emoji: '', url: '' })
 
   const [pendingSendTime, setPendingSendTime] = useState('07:00')
+  const [pendingTimeZone, setPendingTimeZone] = useState(DEFAULT_TIME_ZONE)
   const [pendingEmail, setPendingEmail] = useState('')
   const [sendTimeStatus, setSendTimeStatus] = useState<'idle' | 'saved'>('idle')
   const [emailStatus, setEmailStatus] = useState<'idle' | 'saved'>('idle')
@@ -417,6 +414,16 @@ export default function Dashboard() {
             breaking_alert: true,
             active: true,
           })
+          // 시간대는 브라우저에서 감지해 저장한다(DB 기본값은 한국 시간).
+          // 실패해도 기본 설정은 남도록 insert와 분리한다.
+          const deviceZone = detectTimeZone()
+          if (deviceZone !== DEFAULT_TIME_ZONE) {
+            const { error: zoneError } = await supabase
+              .from('settings')
+              .update({ timezone: deviceZone })
+              .eq('user_id', data.user.id)
+            if (zoneError) console.error('[settings] 시간대 저장 실패:', zoneError)
+          }
           // 기본 카테고리 1개 자동 생성
           await supabase.from('categories').insert([
             { user_id: data.user.id, name: '기본 카테고리', color: '#4da6ff' },
@@ -515,6 +522,7 @@ export default function Dashboard() {
   useEffect(() => {
     if (settings) {
       setPendingSendTime(settings.send_time ?? '07:00')
+      setPendingTimeZone(resolveTimeZone(settings.timezone))
       setPendingEmail(settings.email ?? '')
     }
   }, [settings])
@@ -593,12 +601,13 @@ export default function Dashboard() {
 
   const currentSendTime = settings?.send_time ?? '07:00'
   const currentEmail = settings?.email ?? ''
-  const sendTimeChanged = pendingSendTime !== currentSendTime
+  const currentTimeZone = resolveTimeZone(settings?.timezone)
+  const sendTimeChanged = pendingSendTime !== currentSendTime || pendingTimeZone !== currentTimeZone
   const emailChanged = pendingEmail !== currentEmail
 
   async function saveSendTime() {
     if (!sendTimeChanged) return
-    await saveSettings({ send_time: pendingSendTime })
+    await saveSettings({ send_time: pendingSendTime, timezone: pendingTimeZone })
     setSendTimeStatus('saved')
     setTimeout(() => setSendTimeStatus('idle'), 1500)
   }
@@ -683,12 +692,11 @@ export default function Dashboard() {
     if (historyChannel) q = q.eq('channel_alias', historyChannel)
     if (historyCategory) q = q.eq('category_name', historyCategory)
     if (historyDate) {
-      // 기존 클라이언트 판정은 created_at.startsWith(historyDate) = UTC 기준이었다.
-      // 동작을 바꾸지 않도록 같은 기준(UTC 하루)으로 범위를 만든다.
-      const dayStart = `${historyDate}T00:00:00.000Z`
-      const next = new Date(dayStart)
-      next.setUTCDate(next.getUTCDate() + 1)
-      q = q.gte('created_at', dayStart).lt('created_at', next.toISOString())
+      // 카드에 보이는 날짜와 같은 기준(회원 시간대의 하루)으로 거른다.
+      const zone = resolveTimeZone(settings?.timezone)
+      q = q
+        .gte('created_at', dateKeyStartUtc(historyDate, zone).toISOString())
+        .lt('created_at', dateKeyStartUtc(addDaysToKey(historyDate, 1), zone).toISOString())
     }
     if (historySearchApplied) {
       // PostgREST의 or()는 쉼표로 조건을, 마침표로 컬럼·연산자·값을 나누고 괄호로 묶는다.
@@ -1538,17 +1546,22 @@ export default function Dashboard() {
         {/* =============== 채널 탭 (Phase 3: 새 디자인) =============== */}
         {!initialLoading && activeTab === 'channels' && (() => {
           const userName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || '사용자'
-          const todayStr = kstDateStr(0)
-          const yesterdayStr = kstDateStr(1)
+          // 오늘·어제 경계는 회원 시간대 기준
+          const todayKey = dateKey(nowUtc(), currentTimeZone)
+          const todayStartMs = dateKeyStartUtc(todayKey, currentTimeZone).getTime()
+          const yesterdayStartMs = dateKeyStartUtc(addDaysToKey(todayKey, -1), currentTimeZone).getTime()
+          const isToday = (iso?: string | null) => !!iso && new Date(iso).getTime() >= todayStartMs
+          const isYesterday = (iso?: string | null) =>
+            !!iso && new Date(iso).getTime() >= yesterdayStartMs && new Date(iso).getTime() < todayStartMs
           // 채널 탭 통계는 열람 기록 탭의 검색·필터에 영향받으면 안 되므로 개요(필터 미적용)에서 센다.
-          const todayDigestCount = historyOverview.filter(d => d.created_at?.startsWith(todayStr)).length
-          const yesterdayDigestCount = historyOverview.filter(d => d.created_at?.startsWith(yesterdayStr)).length
+          const todayDigestCount = historyOverview.filter(d => isToday(d.created_at)).length
+          const yesterdayDigestCount = historyOverview.filter(d => isYesterday(d.created_at)).length
           const dailyDelta = todayDigestCount - yesterdayDigestCount
           const breakingTotal = historyOverview.filter(d => d.is_breaking).length
           const channelStats = (alias: string) => {
             const list = historyOverview.filter(d => d.channel_alias === alias)
             return {
-              today: list.filter(d => d.created_at?.startsWith(todayStr)).length,
+              today: list.filter(d => isToday(d.created_at)).length,
               unreadBreaking: list.filter(d => d.is_breaking && !d.is_read).length,
               lastDigest: list[0],
               total: list.length,
@@ -2352,7 +2365,7 @@ export default function Dashboard() {
                     style={{
                       ...inputStyle,
                       minWidth: 110,
-                      borderColor: sendTimeChanged ? 'var(--accent)' : 'var(--border)',
+                      borderColor: pendingSendTime !== currentSendTime ? 'var(--accent)' : 'var(--border)',
                     }}>
                     {!sendTimeOptions.includes(pendingSendTime) && (
                       <option value={pendingSendTime}>{pendingSendTime} ({locale === 'ko' ? '현재' : 'current'})</option>
@@ -2361,6 +2374,16 @@ export default function Dashboard() {
                       <option key={t} value={t}>{t}</option>
                     ))}
                   </select>
+                  <TimeZoneSelect
+                    value={pendingTimeZone}
+                    onChange={setPendingTimeZone}
+                    style={{
+                      ...inputStyle,
+                      minWidth: 0,
+                      maxWidth: '100%',
+                      borderColor: pendingTimeZone !== currentTimeZone ? 'var(--accent)' : 'var(--border)',
+                    }}
+                  />
                   <button onClick={() => sendTimeSave.run(saveSendTime)} disabled={!sendTimeChanged || sendTimeSave.pending}
                     style={sendTimeSave.pending
                       ? { ...primaryBtn, ...pendingBtnStyle }
@@ -2373,6 +2396,9 @@ export default function Dashboard() {
                   {sendTimeChanged && sendTimeStatus !== 'saved' && (
                     <span style={{ fontSize: 12, color: 'var(--warning)' }}>{t('common.changed')}</span>
                   )}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 8, lineHeight: 1.5 }}>
+                  {t('schedule.timezoneDesc')}
                 </div>
               </div>
 
@@ -2757,7 +2783,7 @@ export default function Dashboard() {
           const hasFilter = !!(historySearch || historyDate || historyChannel || historyCategory) || historyFilter !== 'all'
           const formatShortDate = (iso?: string | null) => {
             if (!iso) return '-'
-            return new Date(iso).toLocaleDateString(dateLocale, { month: 'numeric', day: 'numeric' })
+            return new Date(iso).toLocaleDateString(dateLocale, { timeZone: currentTimeZone, month: 'numeric', day: 'numeric' })
           }
 
           return (
