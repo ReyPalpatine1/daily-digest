@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { MailCheck } from 'lucide-react'
+import Link from 'next/link'
+import { Check, Link2Off, MailCheck } from 'lucide-react'
 import LogoMark from '@/components/LogoMark'
 import { useTranslation } from '@/lib/i18n/useTranslation'
 import { usePending } from '@/lib/use-pending'
@@ -46,6 +47,13 @@ export default function VerifyEmailPage() {
   const body = state.kind === 'done' ? t('verifyEmail.doneBody', { email: state.email })
     : state.kind === 'invalid' ? t('verifyEmail.invalidBody') : t('verifyEmail.body')
 
+  const Icon = state.kind === 'done' ? Check : state.kind === 'invalid' ? Link2Off : MailCheck
+  const mainBtn: React.CSSProperties = {
+    padding: '8px 14px', borderRadius: 8, border: 'none',
+    background: 'var(--text-primary)', color: 'var(--bg-card)',
+    fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+  }
+
   return (
     <div style={{
       minHeight: '100dvh', background: 'var(--bg-primary)',
@@ -66,25 +74,24 @@ export default function VerifyEmailPage() {
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
           color: 'var(--text-secondary)', marginBottom: 16,
         }}>
-          <MailCheck size={26} />
+          <Icon size={26} />
         </div>
         <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 8, color: 'var(--text-primary)' }}>{title}</div>
         <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.7, overflowWrap: 'anywhere' }}>{body}</div>
-        {state.kind === 'ready' && (
+        {state.kind === 'ready' ? (
           <div style={{ marginTop: 20 }}>
             <button type="button" onClick={() => confirm.run(submit)} disabled={!token || confirm.pending}
-              style={{
-                padding: '8px 14px', borderRadius: 8, border: 'none',
-                background: 'var(--text-primary)', color: 'var(--bg-card)',
-                fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
-                ...(confirm.pending ? { opacity: 0.5, cursor: 'default' } : {}),
-              }}>
+              style={{ ...mainBtn, ...(confirm.pending ? { opacity: 0.5, cursor: 'default' } : {}) }}>
               {confirm.pending ? t('common.processing') : t('verifyEmail.confirm')}
             </button>
             {failed && (
               <div role="alert" style={{ marginTop: 12, fontSize: 12, color: 'var(--danger)' }}>{t('verifyEmail.failed')}</div>
             )}
           </div>
+        ) : (
+          <Link href="/dashboard" style={{ ...mainBtn, display: 'inline-block', marginTop: 20, textDecoration: 'none' }}>
+            {t('subscribeSuccess.goDashboard')}
+          </Link>
         )}
       </div>
     </div>
