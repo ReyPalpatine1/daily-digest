@@ -94,6 +94,22 @@ function validateAnnotations(input: unknown): ShareAnnotations | null {
   return { keyPoints: limitedKp, summary: limitedSum, timeline: limitedTl }
 }
 
+// 공유할 수 있는 영상인지 — 본인 열람 기록에 요약이 있는 영상만 허용한다.
+// 화면은 fail_reason이 있는 항목에 공유 버튼을 숨기지만, API를 직접 부르면 받지 않은 영상이나
+// Pro 전용으로 잠긴 요약(pro_only)도 공유 페이지에서 공유 풀 본문이 그대로 열린다.
+// 조회 실패는 throw(호출부에서 500) — 확인하지 못한 채 허용하지 않는다.
+export async function canShareVideo(userId: string, videoId: string): Promise<boolean> {
+  const { data, error } = await getSupabase()
+    .from('digests')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('video_id', videoId)
+    .is('fail_reason', null)
+    .limit(1)
+  if (error) throw new Error(`공유 대상 확인 실패: ${error.message}`)
+  return (data?.length ?? 0) > 0
+}
+
 // 공유 레코드 생성 → token 반환. 실패 시 throw (호출부 API 라우트에서 500 처리).
 export async function createShare(params: {
   videoId: string

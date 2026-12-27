@@ -23,12 +23,14 @@ async function sendTelegramMessage(botToken: string, chatId: number, text: strin
 }
 
 export async function POST(request: Request) {
-  const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET ?? ''
-  if (webhookSecret) {
-    const header = request.headers.get('X-Telegram-Bot-Api-Secret-Token') ?? ''
-    if (header !== webhookSecret) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+  // 시크릿이 없으면 검증을 건너뛰지 않고 거부한다(미설정 시 누구나 호출할 수 있게 되는 구멍 방지).
+  const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET
+  if (!webhookSecret) {
+    console.error('[telegram/webhook] TELEGRAM_WEBHOOK_SECRET 미설정 — 요청 거부')
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  if (request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== webhookSecret) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const botToken = process.env.TELEGRAM_BOT_TOKEN ?? ''
@@ -61,7 +63,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true })
   }
 
-  const decoded = decodeLinkCode(code, linkSecret)
+  const decoded = linkSecret ? decodeLinkCode(code, linkSecret) : null
 
   if (!decoded) {
     if (botToken) {

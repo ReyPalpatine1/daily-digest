@@ -57,7 +57,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'userId required' }, { status: 400 })
   }
 
-  // 인증 이원화 — cron은 CRON_SECRET Bearer, 수동은 세션(본인 또는 관리자)만 허용.
+  // 인증 이원화 — cron은 CRON_SECRET Bearer, 수동은 관리자 세션만 허용(/admin/system).
+  // 일반 회원에게 열어 두면 요약 비용과 메일 발송을 반복해서 일으킬 수 있다.
   if (trigger === 'cron') {
     if (!isCronRequest(req)) {
       console.warn(`🚫 [digest] cron 인증 실패 → 401 (userId=${userId})`)
@@ -69,9 +70,8 @@ export async function POST(req: Request) {
       console.warn(`🚫 [digest] 수동 발송 미인증 → 401 (userId=${userId})`)
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    // 관리자는 지정 userId 실행 허용 (운영 도구), 그 외엔 본인 것만.
-    if (user.id !== userId && !isAdminEmail(user.email)) {
-      console.warn(`🚫 [digest] 타인 userId 수동 발송 시도 → 403 (caller=${user.id}, target=${userId})`)
+    if (!isAdminEmail(user.email)) {
+      console.warn(`🚫 [digest] 관리자가 아닌 수동 발송 시도 → 403 (caller=${user.id}, target=${userId})`)
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
   }
@@ -501,8 +501,6 @@ async function runDigest(
       } else {
         // 관리자 수동 실행은 email_logs에 'admin'으로 남긴다 — 'digest'로 남기면
         // hasDigestSentToday가 이를 세어 그날 정기 발송이 통째로 스킵된다.
-        // ※ manual 경로 자체는 관리자 전용이 아니다(세션 본인도 호출 가능). 다만 현재 UI에서
-        //   manual을 호출하는 곳은 /admin/system뿐이라 'admin'으로 기록해도 무방하다.
         await deliverDigest(settings, userName, digestItems, userLocale, userId, isPro, isManual ? 'admin' : 'digest')
       }
       // 정기 발송(스킵 포함 = 오늘 이미 발송됨) 완료 → 첫 발송 시각 기록.

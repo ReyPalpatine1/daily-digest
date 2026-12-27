@@ -92,7 +92,8 @@ export async function POST() {
     .eq('id', user.id)
 
   if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 })
+    console.error('[subscription/trial] 체험 시작 실패:', user.id, updateError.message)
+    return NextResponse.json({ error: 'server_error' }, { status: 500 })
   }
 
   // 체험 사용 이력 기록(탈퇴 후에도 보존되어 재체험 차단에 사용).

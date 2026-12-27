@@ -73,7 +73,8 @@ export async function POST(req: Request) {
     .insert({ user_id: user.id, rating, type, message, locale })
 
   if (insertError) {
-    return NextResponse.json({ error: insertError.message }, { status: 500 })
+    console.error('[feedback] 저장 실패:', user.id, insertError.message)
+    return NextResponse.json({ error: 'server_error' }, { status: 500 })
   }
 
   // 관리자 알림은 실패해도 사용자 응답엔 영향 없음.

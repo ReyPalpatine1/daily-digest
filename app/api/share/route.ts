@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
-import { createShare } from '@/lib/share'
+import { canShareVideo, createShare } from '@/lib/share'
 
 // Cloudflare Workers는 모듈 로드 시점에 process.env가 비어 있으므로(요청 시점에 채워짐)
 // env는 이 함수를 호출하는 핸들러 안에서 읽어 넘긴다. (feedback route와 동일 패턴)
@@ -54,6 +54,9 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (!(await canShareVideo(user.id, videoId))) {
+      return NextResponse.json({ error: 'not_shareable' }, { status: 403 })
+    }
     const token = await createShare({
       videoId,
       sharedBy: user.id,
