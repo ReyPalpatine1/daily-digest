@@ -18,7 +18,7 @@ import OnboardingModal from '@/components/OnboardingModal'
 import { AppHeader } from '@/components/AppHeader'
 import AdCard from '@/components/AdCard'
 import { CHANNELS, orderedChannels, type ChannelId } from '@/lib/channels'
-import { Mail, Send, MessageCircle, MessageSquare, Lock, Check, Copy, Share2, X, Search, Sparkles, Tv } from 'lucide-react'
+import { Mail, Send, MessageCircle, MessageSquare, Lock, Check, Copy, Share2, X, Search, Sparkles, Tv, ChevronDown, ChevronUp } from 'lucide-react'
 import ShareSheet from '@/components/ShareSheet'
 import { splitBoldSegments, splitKeyPointPrefix } from '@/lib/summary-format'
 import { SUMMARY_BASIS_TRANSCRIPT_FAILED } from '@/lib/summary-basis'
@@ -27,6 +27,7 @@ import { channelLimitFor } from '@/lib/channel-limit'
 import { TOAST_MS } from '@/lib/toast'
 import { SkeletonList } from '@/components/Skeleton'
 import ScrollTopButton from '@/components/ScrollTopButton'
+import SendTimeGrid from '@/components/SendTimeGrid'
 import TimeZoneSelect from '@/components/TimeZoneSelect'
 import { DEFAULT_TIME_ZONE, addDaysToKey, dateKey, dateKeyStartUtc, nowUtc, resolveTimeZone } from '@/lib/time'
 import { detectTimeZone } from '@/lib/time-zones'
@@ -264,6 +265,8 @@ export default function Dashboard() {
   const [editChannelData, setEditChannelData] = useState({ alias: '', emoji: '', url: '' })
 
   const [pendingSendTime, setPendingSendTime] = useState('07:00')
+  const [sendTimeOpen, setSendTimeOpen] = useState(false)
+  const sendTimeButtonRef = useRef<HTMLButtonElement>(null)
   const [pendingTimeZone, setPendingTimeZone] = useState(DEFAULT_TIME_ZONE)
   const [pendingEmail, setPendingEmail] = useState('')
   const [sendTimeStatus, setSendTimeStatus] = useState<'idle' | 'saved'>('idle')
@@ -594,15 +597,6 @@ export default function Dashboard() {
     mq.addEventListener('change', onSystemChange)
     return () => mq.removeEventListener('change', onSystemChange)
   }, [])
-
-  const sendTimeOptions = (() => {
-    const arr: string[] = []
-    for (let h = 0; h < 24; h++) {
-      arr.push(`${String(h).padStart(2, '0')}:00`)
-      arr.push(`${String(h).padStart(2, '0')}:30`)
-    }
-    return arr
-  })()
 
   const currentSendTime = settings?.send_time ?? '07:00'
   const currentEmail = settings?.email ?? ''
@@ -2362,23 +2356,32 @@ export default function Dashboard() {
               {/* 발송 시간 */}
               <div style={cardStyle}>
                 <div style={sectionTitle}>{t('schedule.sendTime')}</div>
-                <div style={sectionSubtitle}>{t('schedule.sendTimeDesc')}</div>
+                <div style={sectionSubtitle}>
+                  {/* 저장된 시간을 보여준다 — 고르기만 하고 저장하지 않은 값은 아직 발송에 쓰이지 않는다 */}
+                  {t('schedule.sendTimeDesc').split('{time}').map((text, i) => (
+                    <Fragment key={i}>
+                      {i > 0 && <strong style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{currentSendTime}</strong>}
+                      {text}
+                    </Fragment>
+                  ))}
+                </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <select
-                    value={pendingSendTime}
-                    onChange={e => setPendingSendTime(e.target.value)}
+                  <button
+                    ref={sendTimeButtonRef}
+                    type="button"
+                    aria-label={`${t('schedule.sendTime')} ${pendingSendTime}`}
+                    aria-expanded={sendTimeOpen}
+                    aria-controls="send-time-grid"
+                    onClick={() => setSendTimeOpen(open => !open)}
                     style={{
                       ...inputStyle,
-                      minWidth: 110,
-                      borderColor: pendingSendTime !== currentSendTime ? 'var(--accent)' : 'var(--border)',
+                      display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      minWidth: 110, cursor: 'pointer',
+                      borderColor: sendTimeOpen || pendingSendTime !== currentSendTime ? 'var(--accent)' : 'var(--border)',
                     }}>
-                    {!sendTimeOptions.includes(pendingSendTime) && (
-                      <option value={pendingSendTime}>{pendingSendTime} ({locale === 'ko' ? '현재' : 'current'})</option>
-                    )}
-                    {sendTimeOptions.map(t => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
+                    {pendingSendTime}
+                    {sendTimeOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </button>
                   <TimeZoneSelect
                     value={pendingTimeZone}
                     onChange={setPendingTimeZone}
@@ -2402,9 +2405,18 @@ export default function Dashboard() {
                     <span style={{ fontSize: 12, color: 'var(--warning)' }}>{t('common.changed')}</span>
                   )}
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 8, lineHeight: 1.5 }}>
-                  {t('schedule.timezoneDesc')}
-                </div>
+                {sendTimeOpen && (
+                  <SendTimeGrid
+                    id="send-time-grid"
+                    value={pendingSendTime}
+                    columns={isMobile ? 3 : 4}
+                    onChange={time => {
+                      setPendingSendTime(time)
+                      setSendTimeOpen(false)
+                      sendTimeButtonRef.current?.focus()
+                    }}
+                  />
+                )}
               </div>
 
               {/* 알림 채널 */}
