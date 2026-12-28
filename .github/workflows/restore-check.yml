@@ -1,0 +1,72 @@
+name: Backup Restore Check (one-off)
+
+# R2의 최신 백업을 이 작업 안의 임시 DB에 복원해 보고 합격/불합격만 남긴다. 시험이 끝나면 이 파일을 지운다.
+# - 운영 DB 접속 정보(SUPABASE_DB_URL)는 쓰지 않는다. R2는 목록 조회와 내려받기만 한다.
+# - 임시 DB는 네트워크가 끊긴 컨테이너에서 돌고, 덤프와 함께 작업 끝에 사라진다.
+# - 저장소가 Public이라 로그도 공개된다. 회원 정보와 행 수는 출력하지 않는다. 아티팩트도 남기지 않는다.
+
+on:
+  push:
+    branches: [claude/project-thread-yico4z]
+    paths: [.github/workflows/restore-check.yml, scripts/restore-check.sh]
+
+permissions:
+  contents: read
+
+jobs:
+  restore-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download latest backup (read only)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BUCKET: ${{ secrets.R2_BUCKET }}
+          ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          set -euo pipefail
+          aws s3 ls "s3://$BUCKET/backups/" --endpoint-url "$ENDPOINT" \
+            | awk '{print $4}' | grep -E '^backup-[0-9]{8}-[0-9]{4}\.sql\.gz$' | sort > list.txt
+          KEY=$(tail -1 list.txt)
+          echo "보관 중인 백업 $(wc -l < list.txt)개, 최신: $KEY"
+          aws s3 cp "s3://$BUCKET/backups/$KEY" "$RUNNER_TEMP/latest.sql.gz" --endpoint-url "$ENDPOINT" --only-show-errors
+          echo "STAMP=$(echo "$KEY" | sed -E 's/^backup-([0-9]{8})-([0-9]{4}).*/\1\2/')" >> "$GITHUB_ENV"
+
+      - name: Start isolated Supabase Postgres 17
+        run: |
+          set -euo pipefail
+          PW=$(openssl rand -hex 16); echo "::add-mask::$PW"; echo "PW=$PW" >> "$GITHUB_ENV"
+          # 같은 공식 이미지를 배포하는 곳이 여럿이라, 한 곳이 한도에 걸리면 다음 곳에서 받는다
+          IMG=""
+          for reg in ghcr.io docker.io public.ecr.aws; do
+            docker pull -q "$reg/supabase/postgres:17.4.1.074" && { IMG="$reg/supabase/postgres:17.4.1.074"; break; }
+          done
+          [ -n "$IMG" ]
+          docker run -d --name rc --network none -e POSTGRES_PASSWORD="$PW" "$IMG" >/dev/null
+          run() { docker exec -e PGPASSWORD="$PW" rc psql -h 127.0.0.1 -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -At "$@"; }
+          ready() { for _ in $(seq 60); do run -c 'select 1' >/dev/null 2>&1 && return 0; sleep 2; done; echo "임시 DB가 뜨지 않음"; return 1; }
+          ready
+          # pg_cron은 지정된 DB에만 설치된다. 복원한 예약 작업이 임시 DB에서 실행되지 않게 끈다
+          run -c "ALTER SYSTEM SET cron.database_name = 'restore_check'" -c "ALTER SYSTEM SET cron.launch_active_jobs = off"
+          docker restart rc >/dev/null
+          ready
+
+      - name: Restore and check
+        run: |
+          PSQL="docker exec -i -e PGPASSWORD=$PW rc psql -h 127.0.0.1 -U supabase_admin" \
+            bash scripts/restore-check.sh "$RUNNER_TEMP/latest.sql.gz" "$STAMP"
+
+      - name: Restore where new tables are open by default (like a new Supabase project)
+        if: always()
+        run: |
+          OPEN_DEFAULTS=1 PSQL="docker exec -i -e PGPASSWORD=$PW rc psql -h 127.0.0.1 -U supabase_admin" \
+            bash scripts/restore-check.sh "$RUNNER_TEMP/latest.sql.gz" "$STAMP"
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f rc >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/latest.sql.gz"
