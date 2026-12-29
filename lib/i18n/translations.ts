@@ -423,7 +423,7 @@ export const translations = {
     // 가입 직후 1회 미리보기 (채널 탭 상단 카드)
     preview: {
       title: '미리보기',
-      desc: '구독한 채널의 최신 영상 3개를 지금 요약해 보여드립니다. 메일은 발송되지 않고, 계정당 한 번만 실행할 수 있습니다.',
+      desc: '구독한 채널의 최신 영상 3개를 업로드 날짜와 관계없이 지금 요약해 메일로 보내드립니다. 정기 발송에서는 전날 올라온 영상을 요약합니다. 미리보기는 계정당 한 번만 실행할 수 있습니다.',
       cta: '미리보기 실행',
       running: '요약 중...',
       toastDone: '미리보기를 메일로 보냈습니다.',
@@ -1373,7 +1373,7 @@ export const translations = {
     },
     preview: {
       title: 'Preview',
-      desc: "We'll summarize the 3 latest videos from your channels right now. No email is sent, and it can only be run once per account.",
+      desc: "We'll summarize the 3 latest videos from your channels right now, regardless of upload date, and email them to you. Your regular digest covers videos uploaded the previous day. The preview can only be run once per account.",
       cta: 'Run preview',
       running: 'Summarizing...',
       toastDone: 'Your preview has been emailed.',
@@ -2315,7 +2315,7 @@ export const translations = {
     },
     preview: {
       title: '预览',
-      desc: '立即为你总结所订阅频道的最新 3 个视频。不会发送邮件，每个账号仅可运行一次。',
+      desc: '立即为你总结所订阅频道的最新 3 个视频（不限上传日期），并通过邮件发送给你。定期发送的摘要涵盖前一天上传的视频。预览每个账号仅可运行一次。',
       cta: '运行预览',
       running: '正在总结...',
       toastDone: '预览已通过邮件发送。',
@@ -3254,7 +3254,7 @@ export const translations = {
     },
     preview: {
       title: 'プレビュー',
-      desc: '登録チャンネルの最新動画3本を今すぐ要約して表示します。メールは送信されず、1アカウントにつき1回のみ実行できます。',
+      desc: '登録チャンネルの最新動画3本を、アップロード日に関係なく今すぐ要約してメールでお送りします。定期配信では前日にアップロードされた動画を要約します。プレビューは1アカウントにつき1回のみ実行できます。',
       cta: 'プレビューを実行',
       running: '要約中...',
       toastDone: 'プレビューをメールで送信しました。',
